@@ -1,0 +1,46 @@
+<!DOCTYPE html>
+<html lang="vi">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Messenger Scheduler</title>
+  <link rel="stylesheet" href="popup.css" />
+</head>
+<body>
+  <div class="container">
+    <h1>Schedule Message</h1>
+    <form id="scheduleForm">
+      <label for="groupChatUrl">Link chat</label>
+      <input id="groupChatUrl" type="url" placeholder="https://www.messenger.com/t/..." required />
+
+      <label for="message">Nội dung tin nhắn</label>
+      <textarea id="message" rows="4" placeholder="Nhập nội dung" required></textarea>
+
+      <label class="row">
+        <input id="sendNow" type="checkbox" />
+        <span>Gửi ngay</span>
+      </label>
+
+      <label for="scheduledAt">Thời gian gửi</label>
+      <input id="scheduledAt" type="datetime-local" required />
+
+      <label class="row">
+        <input id="repeatDaily" type="checkbox" />
+        <span>Lặp lại hàng ngày</span>
+      </label>
+
+      <div class="actions">
+        <button id="saveButton" type="submit">Lưu lịch</button>
+        <button id="cancelEdit" type="button" class="secondary hidden">Hủy</button>
+      </div>
+      <div id="statusMessage" class="status"></div>
+    </form>
+
+    <section>
+      <h2>Lịch đã tạo</h2>
+      <div id="schedulesList" class="schedule-list"></div>
+    </section>
+  </div>
+  <script src="popup.js"></script>
+</body>
+</html>

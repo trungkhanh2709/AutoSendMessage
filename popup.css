@@ -1,0 +1,131 @@
+:root {
+  font-family: Arial, sans-serif;
+  color: #212121;
+}
+
+body {
+  margin: 0;
+  min-width: 340px;
+  padding: 16px;
+  background: #fafafa;
+}
+
+.container {
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+}
+
+h1,
+h2 {
+  margin: 0;
+}
+
+form {
+  display: grid;
+  gap: 10px;
+}
+
+label {
+  font-size: 0.92rem;
+}
+
+input[type='url'],
+input[type='datetime-local'],
+textarea {
+  width: 100%;
+  padding: 8px 10px;
+  border: 1px solid #ccc;
+  border-radius: 6px;
+  box-sizing: border-box;
+  font-size: 0.95rem;
+}
+
+textarea {
+  resize: vertical;
+}
+
+.row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.actions {
+  display: flex;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+
+button {
+  padding: 10px 14px;
+  border: none;
+  border-radius: 6px;
+  cursor: pointer;
+  background: #1877f2;
+  color: #fff;
+  font-weight: 600;
+}
+
+button.secondary {
+  background: #e0e0e0;
+  color: #222;
+}
+
+button.danger {
+  background: #e53935;
+}
+
+button.hidden {
+  display: none;
+}
+
+.status {
+  min-height: 1.3em;
+  font-size: 0.92rem;
+}
+
+.status.error {
+  color: #d32f2f;
+}
+
+.schedule-list {
+  display: grid;
+  gap: 10px;
+}
+
+.schedule-card {
+  padding: 12px;
+  border: 1px solid #ddd;
+  border-radius: 8px;
+  background: #fff;
+}
+
+.card-header {
+  display: flex;
+  justify-content: space-between;
+  gap: 8px;
+  margin-bottom: 10px;
+  font-size: 0.95rem;
+}
+
+.card-body {
+  display: grid;
+  gap: 6px;
+  font-size: 0.88rem;
+}
+
+.card-actions {
+  display: flex;
+  gap: 10px;
+  margin-top: 10px;
+}
+
+.card-actions button {
+  flex: 1;
+}
+
+.error {
+  color: #d32f2f;
+  font-size: 0.88rem;
+}
