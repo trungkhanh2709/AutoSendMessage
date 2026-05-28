@@ -217,6 +217,10 @@ function createMouseEvent(type) {
   });
 }
 
+function sleep(ms) {
+  return new Promise((resolve) => setTimeout(resolve, ms));
+}
+
 function clickSendButton(button, textbox) {
   try {
     if (button) {
@@ -234,6 +238,351 @@ function clickSendButton(button, textbox) {
   } catch (error) {
     return false;
   }
+}
+
+function getMessageNodes() {
+  const selectors = [
+    '[aria-roledescription="message"][data-message-id]',
+    '[aria-roledescription="message"]',
+    '[data-message-id]'
+  ];
+  const nodes = [];
+  const seen = new Set();
+
+  selectors.forEach((selector) => {
+    document.querySelectorAll(selector).forEach((node) => {
+      if (seen.has(node)) return;
+      seen.add(node);
+      nodes.push(node);
+    });
+  });
+
+  return nodes;
+}
+
+function normalizeText(text) {
+  return String(text || '').replace(/\s+/g, ' ').trim();
+}
+
+function isOwnMessage(node) {
+  const label = node.getAttribute('aria-label') || '';
+  return /\bYou\b|Bạn\b|báº¡n\b/i.test(label);
+}
+
+function extractMessageBodyFromLabel(label) {
+  const separatorIndex = label.indexOf(': ');
+  if (separatorIndex < 0) return '';
+  return normalizeText(label.slice(separatorIndex + 2));
+}
+
+function parseMessageTime(node, fallbackTimestamp = Date.now()) {
+  const label = node.getAttribute('aria-label') || '';
+  const atMatch = label.match(/^At\s+(.+?)(?:,\s*(?:You|Bạn|[^:]+)(?::|$)|\s+by\s+|$)/i);
+  const rawTime = atMatch ? atMatch[1].trim() : '';
+  if (!rawTime) return fallbackTimestamp;
+
+  const normalized = rawTime.replace(/\u202f/g, ' ').replace(/\s+/g, ' ');
+  const direct = new Date(normalized);
+  if (!Number.isNaN(direct.getTime())) return direct.getTime();
+
+  const timeMatch = normalized.match(/(\d{1,2}):(\d{2})\s*(AM|PM|am|pm)?/);
+  if (!timeMatch) return fallbackTimestamp;
+
+  const date = new Date(fallbackTimestamp);
+  let hour = Number(timeMatch[1]);
+  const minute = Number(timeMatch[2]);
+  const meridiem = timeMatch[3] ? timeMatch[3].toLowerCase() : '';
+  if (meridiem === 'pm' && hour < 12) hour += 12;
+  if (meridiem === 'am' && hour === 12) hour = 0;
+  date.setHours(hour, minute, 0, 0);
+  return date.getTime();
+}
+
+async function waitForSentMessage(message, timeoutMs = 10000) {
+  const endTime = Date.now() + timeoutMs;
+  const normalizedMessage = normalizeText(message);
+
+  while (Date.now() < endTime) {
+    const ownMatches = getMessageNodes().filter((node) => {
+      if (!isOwnMessage(node)) return false;
+      const labelBody = extractMessageBodyFromLabel(node.getAttribute('aria-label') || '');
+      const visibleText = normalizeText(node.innerText || node.textContent || '');
+      return labelBody === normalizedMessage || visibleText.includes(normalizedMessage);
+    });
+
+    if (ownMatches.length) {
+      return ownMatches[ownMatches.length - 1];
+    }
+
+    await sleep(500);
+  }
+
+  return null;
+}
+
+function findReactionTrigger(messageNode) {
+  const article = messageNode.closest('[role="article"]') || messageNode;
+  const rowScopes = [];
+  let parent = article.parentElement;
+  for (let i = 0; parent && i < 4; i += 1) {
+    rowScopes.push(parent);
+    parent = parent.parentElement;
+  }
+
+  const scopes = [article, messageNode, ...rowScopes];
+  const selectors = [
+    '[role="button"][aria-label*="React"]',
+    '[role="button"][aria-label*="react"]',
+    '[role="button"][aria-label*="Reaction"]',
+    '[role="button"][aria-label*="reaction"]',
+    '[role="button"][aria-label*="Bày tỏ"]',
+    '[role="button"][aria-label*="Cảm xúc"]',
+    '[role="button"][aria-label*="Thả cảm xúc"]'
+  ];
+  const seen = new Set();
+
+  for (const scope of scopes) {
+    for (const selector of selectors) {
+      const candidates = Array.from(scope.querySelectorAll(selector)).filter((candidate) => {
+        if (seen.has(candidate)) return false;
+        seen.add(candidate);
+        return true;
+      });
+      const button = candidates.find((candidate) => {
+        const label = candidate.getAttribute('aria-label') || '';
+        const text = candidate.innerText || candidate.textContent || '';
+        const combined = `${label} ${text}`;
+        if (candidate.closest('[aria-label="Messages reactions"], [role="dialog"], [aria-modal="true"]')) {
+          return false;
+        }
+        if (/message reactions|click to remove|remove|gỡ|sent|message sent|show more emojis|close/i.test(combined)) {
+          return false;
+        }
+        return /react|reaction|bày tỏ|cảm xúc|thả cảm xúc/i.test(combined);
+      });
+      if (button) return button;
+    }
+  }
+
+  return null;
+}
+
+function findLikeReactionButton() {
+  const reactionMenu = document.querySelector('[aria-label="Messages reactions"][role="menu"], [role="menu"][aria-label*="reaction"], [role="menu"][aria-label*="Reaction"]');
+  if (!reactionMenu) return null;
+
+  const thumbsUpImage = reactionMenu.querySelector('img[alt="👍"]');
+  const thumbsUpItem = thumbsUpImage && thumbsUpImage.closest('[role="menuitemradio"], [role="menuitem"], [role="button"]');
+  if (thumbsUpItem) return thumbsUpItem;
+
+  const selectors = [
+    '[role="menuitemradio"]',
+    '[role="menuitem"]',
+    '[aria-label*="Like"]',
+    '[aria-label*="Thumbs up"]',
+    '[aria-label*="thumbs up"]',
+    '[aria-label*="Thích"]',
+    '[aria-label*="👍"]',
+    '[role="button"]'
+  ];
+
+  for (const selector of selectors) {
+    const candidates = Array.from(reactionMenu.querySelectorAll(selector));
+    const button = candidates.find((candidate) => {
+      const label = candidate.getAttribute('aria-label') || '';
+      const text = candidate.innerText || candidate.textContent || '';
+      const imageAlt = Array.from(candidate.querySelectorAll('img[alt]')).map((image) => image.getAttribute('alt')).join(' ');
+      const combined = `${label} ${text} ${imageAlt}`;
+      return /like|thumbs up|thích|👍/i.test(combined) && !/unlike|remove|gỡ/i.test(combined);
+    });
+    if (button) return button;
+  }
+
+  return null;
+}
+
+function messageHasReactionPill(messageNode) {
+  const article = messageNode.closest('[role="article"]') || messageNode;
+  const label = article.getAttribute('aria-label') || '';
+  const text = article.innerText || article.textContent || '';
+  if (/message reactions|click to remove|gỡ|remove reaction/i.test(`${label} ${text}`)) {
+    return true;
+  }
+
+  const reactionImages = Array.from(article.querySelectorAll('img[alt]')).filter((image) => {
+    const alt = image.getAttribute('alt') || '';
+    const width = Number(image.getAttribute('width') || image.width || 0);
+    const height = Number(image.getAttribute('height') || image.height || 0);
+    return /^(❤|😆|😮|😢|😡|👍|👎|🔥|🤣|😍)$/.test(alt) && width <= 32 && height <= 32;
+  });
+
+  return reactionImages.length > 0;
+}
+
+function findReactionMenu() {
+  return document.querySelector('[aria-label="Messages reactions"][role="menu"], [role="menu"][aria-label*="reaction"], [role="menu"][aria-label*="Reaction"]');
+}
+
+function hasSelectedReaction() {
+  const reactionMenu = findReactionMenu();
+  if (!reactionMenu) return false;
+  return Boolean(reactionMenu.querySelector('[role="menuitemradio"][aria-checked="true"]'));
+}
+
+function closeReactionMenu() {
+  document.dispatchEvent(new KeyboardEvent('keydown', {
+    bubbles: true,
+    cancelable: true,
+    composed: true,
+    key: 'Escape',
+    code: 'Escape',
+    keyCode: 27,
+    which: 27
+  }));
+}
+
+function closeMessageReactionsModal() {
+  const title = Array.from(document.querySelectorAll('h1, h2, [role="heading"]'))
+    .find((node) => /message reactions/i.test(node.textContent || ''));
+  if (!title) return false;
+
+  const modal = title.closest('[aria-hidden="false"], [role="dialog"], [aria-modal="true"]') || title.parentElement;
+  const closeButton = modal && modal.querySelector('[aria-label="Close"][role="button"], [aria-label="Đóng"][role="button"]');
+  if (!closeButton) return false;
+
+  closeButton.dispatchEvent(createMouseEvent('mousedown'));
+  closeButton.dispatchEvent(createMouseEvent('mouseup'));
+  closeButton.dispatchEvent(createMouseEvent('click'));
+  return true;
+}
+
+async function reactLikeToMessage(messageNode) {
+  try {
+    closeMessageReactionsModal();
+
+    if (messageHasReactionPill(messageNode)) {
+      return true;
+    }
+
+    messageNode.scrollIntoView({ block: 'center', inline: 'nearest' });
+    messageNode.dispatchEvent(createMouseEvent('mouseover'));
+    messageNode.dispatchEvent(createMouseEvent('mousemove'));
+    await sleep(250);
+
+    const trigger = findReactionTrigger(messageNode);
+    if (!trigger) return false;
+
+    trigger.dispatchEvent(createMouseEvent('mousedown'));
+    trigger.dispatchEvent(createMouseEvent('mouseup'));
+    trigger.dispatchEvent(createMouseEvent('click'));
+    await sleep(500);
+
+    if (closeMessageReactionsModal()) {
+      return true;
+    }
+
+    if (hasSelectedReaction()) {
+      closeReactionMenu();
+      return true;
+    }
+
+    const likeButton = findLikeReactionButton();
+    if (!likeButton) return false;
+
+    likeButton.dispatchEvent(new PointerEvent('pointerdown', { bubbles: true, cancelable: true, composed: true, pointerType: 'mouse' }));
+    likeButton.dispatchEvent(createMouseEvent('mousedown'));
+    likeButton.dispatchEvent(new PointerEvent('pointerup', { bubbles: true, cancelable: true, composed: true, pointerType: 'mouse' }));
+    likeButton.dispatchEvent(createMouseEvent('mouseup'));
+    likeButton.dispatchEvent(createMouseEvent('click'));
+    await sleep(250);
+    return true;
+  } catch (error) {
+    return false;
+  }
+}
+
+async function autoReactLikeAroundSentMessage(scheduleId, message) {
+  const sentMessage = await waitForSentMessage(message, 10000);
+  if (!sentMessage) return { reacted: 0, reason: 'Sent message not found for reaction scan' };
+
+  const sentAt = parseMessageTime(sentMessage, Date.now());
+  const windowMs = 5 * 60 * 1000;
+  const reactedIds = new Set();
+  const messages = getMessageNodes();
+  const sentIndex = messages.indexOf(sentMessage);
+  const scanPool = sentIndex >= 0
+    ? messages.slice(Math.max(0, sentIndex - 8), Math.min(messages.length, sentIndex + 9))
+    : messages;
+
+  const targets = scanPool.filter((node) => {
+    if (node === sentMessage) return false;
+    if (isOwnMessage(node)) return false;
+    const timestamp = parseMessageTime(node, sentAt);
+    return Math.abs(timestamp - sentAt) <= windowMs;
+  });
+
+  let reacted = 0;
+  for (const target of targets) {
+    const didReact = await reactLikeToMessage(target);
+    if (didReact) {
+      reacted += 1;
+      reactedIds.add(getMessageNodeKey(target));
+    }
+  }
+
+  watchIncomingMessagesForAutoLike(sentAt, windowMs, reactedIds);
+  return { reacted };
+}
+
+function getMessageNodeKey(node) {
+  return node.getAttribute('data-message-id') || node.getAttribute('aria-label') || normalizeText(node.textContent || '');
+}
+
+function isIncomingMessageAfterSent(node, sentAt, windowMs) {
+  if (isOwnMessage(node)) return false;
+  const timestamp = parseMessageTime(node, sentAt);
+  return timestamp >= sentAt && timestamp <= sentAt + windowMs;
+}
+
+function watchIncomingMessagesForAutoLike(sentAt, windowMs, reactedIds) {
+  const endTime = sentAt + windowMs;
+  const scanAndReact = async () => {
+    const now = Date.now();
+    if (now > endTime + 15000) return;
+
+    const targets = getMessageNodes().filter((node) => {
+      const key = getMessageNodeKey(node);
+      if (!key || reactedIds.has(key)) return false;
+      return isIncomingMessageAfterSent(node, sentAt, windowMs);
+    });
+
+    for (const target of targets) {
+      const didReact = await reactLikeToMessage(target);
+      if (didReact) {
+        reactedIds.add(getMessageNodeKey(target));
+      }
+    }
+  };
+
+  const observer = new MutationObserver(() => {
+    scanAndReact();
+    if (Date.now() > endTime + 15000) {
+      observer.disconnect();
+    }
+  });
+
+  observer.observe(document.body, {
+    childList: true,
+    subtree: true
+  });
+
+  const intervalId = setInterval(() => {
+    scanAndReact();
+    if (Date.now() > endTime + 15000) {
+      clearInterval(intervalId);
+      observer.disconnect();
+    }
+  }, 10000);
 }
 
 async function sendMessage(scheduleId, message) {
@@ -261,6 +610,9 @@ async function sendMessage(scheduleId, message) {
   if (!sent) {
     return { status: 'failed', reason: 'Send button not found or click failed' };
   }
+
+  await sleep(1200);
+  autoReactLikeAroundSentMessage(scheduleId, message);
 
   return { status: 'sent' };
 }
