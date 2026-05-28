@@ -275,6 +275,13 @@ function extractMessageBodyFromLabel(label) {
   return normalizeText(label.slice(separatorIndex + 2));
 }
 
+function shouldSkipAutoReactMessage(node) {
+  const label = node.getAttribute('aria-label') || '';
+  const labelBody = extractMessageBodyFromLabel(label);
+  const visibleText = normalizeText(node.innerText || node.textContent || '');
+  return /noted/i.test(`${labelBody} ${visibleText} ${label}`);
+}
+
 function parseMessageTime(node, fallbackTimestamp = Date.now()) {
   const label = node.getAttribute('aria-label') || '';
   const atMatch = label.match(/^At\s+(.+?)(?:,\s*(?:You|Bạn|[^:]+)(?::|$)|\s+by\s+|$)/i);
@@ -460,6 +467,10 @@ async function reactLikeToMessage(messageNode) {
   try {
     closeMessageReactionsModal();
 
+    if (shouldSkipAutoReactMessage(messageNode)) {
+      return true;
+    }
+
     if (messageHasReactionPill(messageNode)) {
       return true;
     }
@@ -517,6 +528,7 @@ async function autoReactLikeAroundSentMessage(scheduleId, message) {
   const targets = scanPool.filter((node) => {
     if (node === sentMessage) return false;
     if (isOwnMessage(node)) return false;
+    if (shouldSkipAutoReactMessage(node)) return false;
     const timestamp = parseMessageTime(node, sentAt);
     return Math.abs(timestamp - sentAt) <= windowMs;
   });
@@ -540,6 +552,7 @@ function getMessageNodeKey(node) {
 
 function isIncomingMessageAfterSent(node, sentAt, windowMs) {
   if (isOwnMessage(node)) return false;
+  if (shouldSkipAutoReactMessage(node)) return false;
   const timestamp = parseMessageTime(node, sentAt);
   return timestamp >= sentAt && timestamp <= sentAt + windowMs;
 }
