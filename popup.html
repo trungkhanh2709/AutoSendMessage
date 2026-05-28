@@ -11,7 +11,7 @@
     <h1>Schedule Message</h1>
     <form id="scheduleForm">
       <label for="groupChatUrl">Link chat</label>
-      <input id="groupChatUrl" type="url" placeholder="https://www.messenger.com/t/..." required />
+      <input id="groupChatUrl" type="url" placeholder="https://www.messenger.com/t/..." value="https://www.facebook.com/messages/e2ee/t/1959704434814032" required />
 
       <label for="message">Nội dung tin nhắn</label>
       <textarea id="message" rows="4" placeholder="Nhập nội dung" required></textarea>
@@ -36,9 +36,24 @@
       <div id="statusMessage" class="status"></div>
     </form>
 
-    <section>
-      <h2>Lịch đã tạo</h2>
+    <section class="history-section">
+      <div class="section-heading">
+        <div>
+          <h2>Lịch đã tạo</h2>
+          <p id="nearestSchedule" class="section-subtitle">Chưa có lịch gần nhất.</p>
+        </div>
+        <button id="toggleHistory" type="button" class="icon-button" aria-expanded="true" aria-controls="historyContent" title="Thu gọn lịch">Ẩn</button>
+      </div>
+      <div id="historyContent" class="history-content">
+      <div class="history-tools">
+        <label for="historyDateFilter">Lọc theo ngày</label>
+        <div class="filter-row">
+          <input id="historyDateFilter" type="date" />
+          <button id="clearDateFilter" type="button" class="secondary">Tất cả</button>
+        </div>
+      </div>
       <div id="schedulesList" class="schedule-list"></div>
+      </div>
     </section>
   </div>
   <script src="popup.js"></script>

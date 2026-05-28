@@ -7,12 +7,86 @@ const repeatDailyInput = document.getElementById('repeatDaily');
 const statusMessage = document.getElementById('statusMessage');
 const schedulesList = document.getElementById('schedulesList');
 const cancelEditButton = document.getElementById('cancelEdit');
+const historyDateFilterInput = document.getElementById('historyDateFilter');
+const clearDateFilterButton = document.getElementById('clearDateFilter');
+const nearestScheduleText = document.getElementById('nearestSchedule');
+const toggleHistoryButton = document.getElementById('toggleHistory');
+const historyContent = document.getElementById('historyContent');
 
 let editingId = null;
+let cachedSchedules = [];
+let isHistoryCollapsed = false;
 
 function formatDateTime(timestamp) {
   const date = new Date(timestamp);
   return date.toLocaleString('vi-VN', { hour12: false });
+}
+
+function formatDateOnly(timestamp) {
+  const date = new Date(timestamp);
+  return date.toLocaleDateString('vi-VN', {
+    weekday: 'short',
+    day: '2-digit',
+    month: '2-digit',
+    year: 'numeric'
+  });
+}
+
+function getDateKey(timestamp) {
+  const date = new Date(timestamp);
+  const year = date.getFullYear();
+  const month = String(date.getMonth() + 1).padStart(2, '0');
+  const day = String(date.getDate()).padStart(2, '0');
+  return `${year}-${month}-${day}`;
+}
+
+function getStatusLabel(status) {
+  const labels = {
+    pending: 'Đang chờ',
+    opened: 'Đã mở chat',
+    sent: 'Đã gửi',
+    completed: 'Hoàn tất',
+    failed: 'Thất bại'
+  };
+  return labels[status] || status || 'Đang chờ';
+}
+
+function getSortedSchedules(schedules) {
+  const now = Date.now();
+  return [...schedules].sort((a, b) => {
+    const aFuture = a.scheduledAt >= now;
+    const bFuture = b.scheduledAt >= now;
+    if (aFuture !== bFuture) return aFuture ? -1 : 1;
+    return aFuture ? a.scheduledAt - b.scheduledAt : b.scheduledAt - a.scheduledAt;
+  });
+}
+
+function getNearestSchedule(schedules) {
+  const now = Date.now();
+  const upcoming = schedules
+    .filter((schedule) => schedule.scheduledAt >= now && schedule.status !== 'completed')
+    .sort((a, b) => a.scheduledAt - b.scheduledAt);
+  if (upcoming.length) return upcoming[0];
+
+  return [...schedules].sort((a, b) => b.scheduledAt - a.scheduledAt)[0] || null;
+}
+
+function updateNearestSchedule(schedules) {
+  const nearest = getNearestSchedule(schedules);
+  if (!nearest) {
+    nearestScheduleText.textContent = 'Chưa có lịch gần nhất.';
+    return;
+  }
+
+  nearestScheduleText.textContent = `Gần nhất: ${formatDateTime(nearest.scheduledAt)} · ${getStatusLabel(nearest.status)}`;
+}
+
+function setHistoryCollapsed(isCollapsed) {
+  isHistoryCollapsed = isCollapsed;
+  historyContent.classList.toggle('hidden', isHistoryCollapsed);
+  toggleHistoryButton.textContent = isHistoryCollapsed ? 'Hiện' : 'Ẩn';
+  toggleHistoryButton.setAttribute('aria-expanded', String(!isHistoryCollapsed));
+  toggleHistoryButton.title = isHistoryCollapsed ? 'Hiện lịch' : 'Thu gọn lịch';
 }
 
 function showStatus(text, isError = false) {
@@ -65,27 +139,94 @@ function validateForm(data) {
 
 function renderSchedules(schedules) {
   schedulesList.innerHTML = '';
-  if (!schedules.length) {
-    schedulesList.textContent = 'Chưa có lịch gửi nào.';
+  updateNearestSchedule(cachedSchedules);
+
+  const selectedDate = historyDateFilterInput.value;
+  const filteredSchedules = selectedDate
+    ? schedules.filter((schedule) => getDateKey(schedule.scheduledAt) === selectedDate)
+    : schedules;
+
+  if (!filteredSchedules.length) {
+    schedulesList.textContent = selectedDate ? 'Không có lịch gửi trong ngày đã chọn.' : 'Chưa có lịch gửi nào.';
     return;
   }
 
-  schedules.sort((a, b) => a.scheduledAt - b.scheduledAt).forEach((schedule) => {
+  const nearest = getNearestSchedule(cachedSchedules);
+
+  getSortedSchedules(filteredSchedules).forEach((schedule) => {
     const item = document.createElement('div');
     item.className = 'schedule-card';
+    if (nearest && nearest.id === schedule.id) {
+      item.classList.add('schedule-card--nearest');
+    }
 
     const header = document.createElement('div');
     header.className = 'card-header';
-    header.innerHTML = `<strong>${formatDateTime(schedule.scheduledAt)}</strong> <span>${schedule.repeatDaily ? 'Hàng ngày' : 'Một lần'}</span>`;
+
+    const headerMain = document.createElement('div');
+    headerMain.className = 'card-date';
+
+    const dateText = document.createElement('strong');
+    dateText.textContent = formatDateTime(schedule.scheduledAt);
+
+    const dayText = document.createElement('span');
+    dayText.textContent = formatDateOnly(schedule.scheduledAt);
+
+    headerMain.appendChild(dateText);
+    headerMain.appendChild(dayText);
+
+    const badges = document.createElement('div');
+    badges.className = 'card-badges';
+
+    const repeatBadge = document.createElement('span');
+    repeatBadge.className = 'badge';
+    repeatBadge.textContent = schedule.repeatDaily ? 'Hằng ngày' : 'Một lần';
+
+    const statusBadge = document.createElement('span');
+    statusBadge.className = `badge status-badge status-badge--${schedule.status || 'pending'}`;
+    statusBadge.textContent = getStatusLabel(schedule.status);
+
+    badges.appendChild(repeatBadge);
+    badges.appendChild(statusBadge);
+    header.appendChild(headerMain);
+    header.appendChild(badges);
 
     const body = document.createElement('div');
     body.className = 'card-body';
-    body.innerHTML = `
-      <div><strong>URL:</strong> ${schedule.groupChatUrl}</div>
-      <div><strong>Nội dung:</strong> ${schedule.message}</div>
-      <div><strong>Trạng thái:</strong> ${schedule.status || 'pending'}</div>
-      ${schedule.lastError ? `<div class="error"><strong>Lỗi:</strong> ${schedule.lastError}</div>` : ''}
-    `;
+
+    const urlRow = document.createElement('div');
+    urlRow.className = 'card-line';
+    urlRow.innerHTML = '<strong>URL:</strong> ';
+    const urlText = document.createElement('span');
+    urlText.textContent = schedule.groupChatUrl;
+    urlRow.appendChild(urlText);
+
+    const messageRow = document.createElement('div');
+    messageRow.className = 'card-line';
+    messageRow.innerHTML = '<strong>Nội dung:</strong> ';
+    const messageText = document.createElement('span');
+    messageText.textContent = schedule.message;
+    messageRow.appendChild(messageText);
+
+    body.appendChild(urlRow);
+    body.appendChild(messageRow);
+
+    if (schedule.lastRunAt) {
+      const lastRunRow = document.createElement('div');
+      lastRunRow.className = 'card-line';
+      lastRunRow.innerHTML = '<strong>Lần chạy gần nhất:</strong> ';
+      const lastRunText = document.createElement('span');
+      lastRunText.textContent = formatDateTime(schedule.lastRunAt);
+      lastRunRow.appendChild(lastRunText);
+      body.appendChild(lastRunRow);
+    }
+
+    if (schedule.lastError) {
+      const errorRow = document.createElement('div');
+      errorRow.className = 'error';
+      errorRow.textContent = `Lỗi: ${schedule.lastError}`;
+      body.appendChild(errorRow);
+    }
 
     const actions = document.createElement('div');
     actions.className = 'card-actions';
@@ -111,8 +252,8 @@ function renderSchedules(schedules) {
 
 function loadSchedules() {
   chrome.storage.local.get(['schedules'], (result) => {
-    const schedules = Array.isArray(result.schedules) ? result.schedules : [];
-    renderSchedules(schedules);
+    cachedSchedules = Array.isArray(result.schedules) ? result.schedules : [];
+    renderSchedules(cachedSchedules);
   });
 }
 
@@ -198,6 +339,19 @@ sendNowInput.addEventListener('change', () => {
 
 cancelEditButton.addEventListener('click', () => {
   resetForm();
+});
+
+historyDateFilterInput.addEventListener('change', () => {
+  renderSchedules(cachedSchedules);
+});
+
+clearDateFilterButton.addEventListener('click', () => {
+  historyDateFilterInput.value = '';
+  renderSchedules(cachedSchedules);
+});
+
+toggleHistoryButton.addEventListener('click', () => {
+  setHistoryCollapsed(!isHistoryCollapsed);
 });
 
 document.addEventListener('DOMContentLoaded', () => {
