@@ -286,14 +286,14 @@ function parseMessageTime(node, fallbackTimestamp = Date.now()) {
   const label = node.getAttribute('aria-label') || '';
   const atMatch = label.match(/^At\s+(.+?)(?:,\s*(?:You|Bạn|[^:]+)(?::|$)|\s+by\s+|$)/i);
   const rawTime = atMatch ? atMatch[1].trim() : '';
-  if (!rawTime) return fallbackTimestamp;
+  if (!rawTime) return null;
 
   const normalized = rawTime.replace(/\u202f/g, ' ').replace(/\s+/g, ' ');
   const direct = new Date(normalized);
   if (!Number.isNaN(direct.getTime())) return direct.getTime();
 
   const timeMatch = normalized.match(/(\d{1,2}):(\d{2})\s*(AM|PM|am|pm)?/);
-  if (!timeMatch) return fallbackTimestamp;
+  if (!timeMatch) return null;
 
   const date = new Date(fallbackTimestamp);
   let hour = Number(timeMatch[1]);
@@ -375,8 +375,20 @@ function findReactionTrigger(messageNode) {
 }
 
 function findLikeReactionButton() {
-  const reactionMenu = document.querySelector('[aria-label="Messages reactions"][role="menu"], [role="menu"][aria-label*="reaction"], [role="menu"][aria-label*="Reaction"]');
+  const reactionMenu = findReactionMenu();
   if (!reactionMenu) return null;
+
+  const thumbsUp = '\u{1F44D}';
+  const reactionItems = Array.from(reactionMenu.querySelectorAll('[role="menuitemradio"], [role="menuitem"], [role="button"], button'));
+  const normalizedLikeItem = reactionItems.find((candidate) => {
+    const label = candidate.getAttribute('aria-label') || '';
+    const text = candidate.innerText || candidate.textContent || '';
+    const imageAlt = Array.from(candidate.querySelectorAll('img[alt]')).map((image) => image.getAttribute('alt')).join(' ');
+    const combined = `${label} ${text} ${imageAlt}`;
+    const searchable = combined.normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase();
+    return (combined.includes(thumbsUp) || /like|thumbs up|thich/.test(searchable)) && !/\b(?:unlike|remove|go)\b/.test(searchable);
+  });
+  if (normalizedLikeItem) return normalizedLikeItem;
 
   const thumbsUpImage = reactionMenu.querySelector('img[alt="👍"]');
   const thumbsUpItem = thumbsUpImage && thumbsUpImage.closest('[role="menuitemradio"], [role="menuitem"], [role="button"]');
@@ -427,13 +439,16 @@ function messageHasReactionPill(messageNode) {
 }
 
 function findReactionMenu() {
-  return document.querySelector('[aria-label="Messages reactions"][role="menu"], [role="menu"][aria-label*="reaction"], [role="menu"][aria-label*="Reaction"]');
-}
+  const labeledMenu = document.querySelector('[aria-label="Messages reactions"][role="menu"], [role="menu"][aria-label*="reaction"], [role="menu"][aria-label*="Reaction"]');
+  if (labeledMenu) return labeledMenu;
 
-function hasSelectedReaction() {
-  const reactionMenu = findReactionMenu();
-  if (!reactionMenu) return false;
-  return Boolean(reactionMenu.querySelector('[role="menuitemradio"][aria-checked="true"]'));
+  const reactionAltPattern = /^(?:\u2764|\u{1F606}|\u{1F62E}|\u{1F622}|\u{1F621}|\u{1F44D}|\u{1F44E}|\u{1F525}|\u{1F923}|\u{1F60D})$/u;
+  return Array.from(document.querySelectorAll('[role="menu"]')).find((menu) => {
+    const rect = menu.getBoundingClientRect();
+    if (rect.width <= 0 || rect.height <= 0) return false;
+    if (!menu.querySelector('[role="menuitemradio"], [role="menuitem"], [role="button"], button')) return false;
+    return Array.from(menu.querySelectorAll('img[alt]')).some((image) => reactionAltPattern.test(image.getAttribute('alt') || ''));
+  }) || null;
 }
 
 function closeReactionMenu() {
@@ -492,11 +507,6 @@ async function reactLikeToMessage(messageNode) {
       return true;
     }
 
-    if (hasSelectedReaction()) {
-      closeReactionMenu();
-      return true;
-    }
-
     const likeButton = findLikeReactionButton();
     if (!likeButton) return false;
 
@@ -505,6 +515,9 @@ async function reactLikeToMessage(messageNode) {
     likeButton.dispatchEvent(new PointerEvent('pointerup', { bubbles: true, cancelable: true, composed: true, pointerType: 'mouse' }));
     likeButton.dispatchEvent(createMouseEvent('mouseup'));
     likeButton.dispatchEvent(createMouseEvent('click'));
+    if (typeof likeButton.click === 'function') {
+      likeButton.click();
+    }
     await sleep(250);
     return true;
   } catch (error) {
@@ -516,7 +529,7 @@ async function autoReactLikeAroundSentMessage(scheduleId, message) {
   const sentMessage = await waitForSentMessage(message, 10000);
   if (!sentMessage) return { reacted: 0, reason: 'Sent message not found for reaction scan' };
 
-  const sentAt = parseMessageTime(sentMessage, Date.now());
+  const sentAt = parseMessageTime(sentMessage, Date.now()) || Date.now();
   const windowMs = 5 * 60 * 1000;
   const reactedIds = new Set();
   const messages = getMessageNodes();
@@ -530,6 +543,7 @@ async function autoReactLikeAroundSentMessage(scheduleId, message) {
     if (isOwnMessage(node)) return false;
     if (shouldSkipAutoReactMessage(node)) return false;
     const timestamp = parseMessageTime(node, sentAt);
+    if (!timestamp) return false;
     return Math.abs(timestamp - sentAt) <= windowMs;
   });
 
@@ -550,10 +564,20 @@ function getMessageNodeKey(node) {
   return node.getAttribute('data-message-id') || node.getAttribute('aria-label') || normalizeText(node.textContent || '');
 }
 
+function getAutoReactEnabled() {
+  return new Promise((resolve) => {
+    chrome.storage.local.get(['settings'], (result) => {
+      const settings = result.settings || {};
+      resolve(settings.autoReactEnabled !== false);
+    });
+  });
+}
+
 function isIncomingMessageAfterSent(node, sentAt, windowMs) {
   if (isOwnMessage(node)) return false;
   if (shouldSkipAutoReactMessage(node)) return false;
   const timestamp = parseMessageTime(node, sentAt);
+  if (!timestamp) return false;
   return timestamp >= sentAt && timestamp <= sentAt + windowMs;
 }
 
@@ -625,7 +649,9 @@ async function sendMessage(scheduleId, message) {
   }
 
   await sleep(1200);
-  autoReactLikeAroundSentMessage(scheduleId, message);
+  if (await getAutoReactEnabled()) {
+    autoReactLikeAroundSentMessage(scheduleId, message);
+  }
 
   return { status: 'sent' };
 }

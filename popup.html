@@ -8,53 +8,143 @@
 </head>
 <body>
   <div class="container">
-    <h1>Schedule Message</h1>
-    <form id="scheduleForm">
-      <label for="groupChatUrl">Link chat</label>
-      <input id="groupChatUrl" type="url" placeholder="https://www.messenger.com/t/..." value="https://www.facebook.com/messages/e2ee/t/1959704434814032" required />
+    <header class="app-header">
+      <h1>Hẹn Tin Nhắn</h1>
+      <p>Soạn một lần, gửi Messenger/Facebook đúng thời điểm.</p>
+    </header>
 
-      <label for="message">Nội dung tin nhắn</label>
-      <textarea id="message" rows="4" placeholder="Nhập nội dung" required></textarea>
+    <div class="tabs" role="tablist" aria-label="Popup tabs">
+      <button id="scheduleTabButton" type="button" class="tab-button tab-button--active" data-tab="schedulePanel" role="tab" aria-selected="true">Tạo lịch</button>
+      <button id="settingsTabButton" type="button" class="tab-button" data-tab="settingsPanel" role="tab" aria-selected="false">Cài đặt</button>
+    </div>
 
-      <label class="row">
-        <input id="sendNow" type="checkbox" />
-        <span>Gửi ngay</span>
-      </label>
+    <div id="schedulePanel" class="tab-panel">
+      <form id="scheduleForm">
+        <section class="form-section">
+          <div class="field-heading field-heading--action">
+            <span class="step-pill">1</span>
+            <div class="field-heading-text">
+              <label for="groupChatUrl">Chọn nơi gửi</label>
+              <p>Chọn link đã lưu. Bấm + để thêm hoặc quản lý link.</p>
+            </div>
+            <button id="openChatLinksModal" type="button" class="icon-add-button" aria-label="Thêm hoặc quản lý link chat" title="Thêm hoặc quản lý link chat">+</button>
+          </div>
 
-      <label for="scheduledAt">Thời gian gửi</label>
-      <input id="scheduledAt" type="datetime-local" required />
+          <div class="chat-select-row">
+            <select id="savedChatSelect" aria-label="Link chat đã lưu">
+              <option value="">Chọn link đã lưu</option>
+            </select>
+          </div>
+          <input id="groupChatUrl" type="url" class="hidden-field" tabindex="-1" aria-hidden="true" />
+        </section>
 
-      <label class="row">
-        <input id="repeatDaily" type="checkbox" />
-        <span>Lặp lại hàng ngày</span>
-      </label>
+        <section class="form-section">
+          <div class="field-heading">
+            <span class="step-pill">2</span>
+            <div>
+              <label for="message">Nội dung tin nhắn</label>
+              <p>Nhập nội dung cần gửi vào cuộc trò chuyện đã chọn.</p>
+            </div>
+          </div>
+          <textarea id="message" rows="4" placeholder="Nhập nội dung tin nhắn..." required></textarea>
+        </section>
 
-      <div class="actions">
-        <button id="saveButton" type="submit">Lưu lịch</button>
-        <button id="cancelEdit" type="button" class="secondary hidden">Hủy</button>
-      </div>
-      <div id="statusMessage" class="status"></div>
-    </form>
+        <section class="form-section">
+          <div class="field-heading">
+            <span class="step-pill">3</span>
+            <div>
+              <label for="scheduledAt">Thời gian gửi</label>
+              <p>Chọn thời gian thủ công hoặc dùng nút nhanh hôm nay.</p>
+            </div>
+          </div>
+          <input id="scheduledAt" type="datetime-local" required />
+          <div class="quick-time-buttons" aria-label="Hẹn giờ nhanh hôm nay">
+            <button type="button" class="secondary quick-time" data-hour="9">9:00 sáng</button>
+            <button type="button" class="secondary quick-time" data-hour="14">2:00 chiều</button>
+            <button type="button" class="secondary quick-time" data-hour="21">9:00 tối</button>
+          </div>
+        </section>
 
-    <section class="history-section">
-      <div class="section-heading">
-        <div>
-          <h2>Lịch đã tạo</h2>
-          <p id="nearestSchedule" class="section-subtitle">Chưa có lịch gần nhất.</p>
+        <label class="row option-row">
+          <input id="repeatDaily" type="checkbox" />
+          <span>Lặp lại hằng ngày</span>
+        </label>
+
+        <div class="actions">
+          <button id="saveButton" type="submit">Hẹn giờ gửi</button>
+          <button id="sendNow" type="button" class="secondary">Gửi ngay</button>
+          <button id="cancelEdit" type="button" class="secondary hidden">Hủy chỉnh sửa</button>
         </div>
-        <button id="toggleHistory" type="button" class="icon-button" aria-expanded="true" aria-controls="historyContent" title="Thu gọn lịch">Ẩn</button>
-      </div>
-      <div id="historyContent" class="history-content">
-      <div class="history-tools">
-        <label for="historyDateFilter">Lọc theo ngày</label>
-        <div class="filter-row">
-          <input id="historyDateFilter" type="date" />
-          <button id="clearDateFilter" type="button" class="secondary">Tất cả</button>
+        <div id="statusMessage" class="status"></div>
+      </form>
+
+      <section class="history-section">
+        <div class="section-heading">
+          <div>
+            <h2>Lịch sử gửi</h2>
+            <p id="nearestSchedule" class="section-subtitle">Chưa có lịch gần nhất.</p>
+          </div>
+          <button id="toggleHistory" type="button" class="icon-button" aria-expanded="true" aria-controls="historyContent" title="Thu gọn lịch">Ẩn</button>
         </div>
+        <div id="historyContent" class="history-content">
+          <div class="history-tools">
+            <label for="historyDateFilter">Lọc theo ngày</label>
+            <div class="filter-row">
+              <input id="historyDateFilter" type="date" />
+              <button id="clearDateFilter" type="button" class="secondary">Tất cả</button>
+            </div>
+          </div>
+          <div id="schedulesList" class="schedule-list"></div>
+        </div>
+      </section>
+    </div>
+
+    <section id="settingsPanel" class="settings-section tab-panel hidden" role="tabpanel">
+      <div>
+        <h2>Cài đặt</h2>
+        <p class="section-subtitle">Điều chỉnh hành vi tự động sau khi gửi tin nhắn.</p>
       </div>
-      <div id="schedulesList" class="schedule-list"></div>
-      </div>
+      <label class="setting-row">
+        <span>
+          <strong>Auto react tin nhắn</strong>
+          <small>Tự thả 👍 cho tin nhắn phù hợp trong khoảng 5 phút trước và sau tin nhắn của bạn.</small>
+        </span>
+        <input id="autoReactEnabled" type="checkbox" />
+      </label>
+      <button id="openProfile" type="button" class="secondary">Mở Chrome profile đăng nhập</button>
+      <div id="settingsStatus" class="status"></div>
     </section>
+
+    <div id="chatLinksModal" class="modal-overlay hidden" role="dialog" aria-modal="true" aria-labelledby="chatLinksModalTitle">
+      <div class="modal-panel">
+        <div class="modal-header">
+          <div>
+            <h2 id="chatLinksModalTitle">Quản lý nơi gửi</h2>
+            <p>Thêm link chat mới hoặc xóa các link không còn dùng.</p>
+          </div>
+          <button id="closeChatLinksModal" type="button" class="icon-button modal-close" aria-label="Đóng">×</button>
+        </div>
+
+        <div class="modal-form">
+          <label for="chatLinkName">Tên dễ nhớ</label>
+          <input id="chatLinkName" type="text" placeholder="Ví dụ: Khánh, Nhóm sales..." />
+
+          <label for="chatLinkUrl">Link chat</label>
+          <input id="chatLinkUrl" type="url" placeholder="Dán link Facebook/Messenger tại đây" />
+
+          <button id="saveChatLink" type="button">Lưu link</button>
+          <div id="chatLinkModalStatus" class="status"></div>
+        </div>
+
+        <div class="saved-chat-block">
+          <div class="modal-subheading">
+            <h3>Link đã lưu</h3>
+            <span id="savedChatCount">0</span>
+          </div>
+          <div id="savedChatList" class="saved-chat-list"></div>
+        </div>
+      </div>
+    </div>
   </div>
   <script src="popup.js"></script>
 </body>
