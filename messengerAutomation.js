@@ -128,6 +128,26 @@ async function sendMessengerMessage({ url, message, profileDir, autoReactEnabled
         });
       }
 
+      function isVisibleElement(element) {
+        if (!element) return false;
+        const rect = element.getBoundingClientRect();
+        const style = window.getComputedStyle(element);
+        return rect.width > 0 && rect.height > 0 && style.visibility !== 'hidden' && style.display !== 'none';
+      }
+
+      function getElementSearchText(element) {
+        if (!element) return '';
+        const imageAlt = Array.from(element.querySelectorAll?.('img[alt]') || [])
+          .map((image) => image.getAttribute('alt'))
+          .join(' ');
+        return normalizeSearchText([
+          element.getAttribute?.('aria-label') || '',
+          element.getAttribute?.('title') || '',
+          element.innerText || element.textContent || '',
+          imageAlt
+        ].join(' '));
+      }
+
       function findDialogCloseButton() {
         const dialog = document.querySelector('[role="dialog"], [aria-modal="true"]');
         if (!dialog) return null;
@@ -293,31 +313,53 @@ async function sendMessengerMessage({ url, message, profileDir, autoReactEnabled
 
       function getMessageNodes() {
         const selectors = [
+          '[data-message-id][aria-label]',
           '[aria-roledescription="message"][data-message-id]',
+          '[aria-roledescription="tin nhắn"][data-message-id]',
           '[aria-roledescription="message"]',
+          '[aria-roledescription="tin nhắn"]',
           '[data-message-id]'
         ];
         const nodes = [];
         const seen = new Set();
+        const roots = Array.from(document.querySelectorAll('[role="log"]'));
+        if (!roots.length) roots.push(document);
 
-        selectors.forEach((selector) => {
-          document.querySelectorAll(selector).forEach((node) => {
-            if (seen.has(node)) return;
-            seen.add(node);
-            nodes.push(node);
+        roots.forEach((root) => {
+          selectors.forEach((selector) => {
+            root.querySelectorAll(selector).forEach((node) => {
+              const key = node.getAttribute('data-message-id') || node.getAttribute('aria-label') || '';
+              if (!key || seen.has(key)) return;
+              if (!node.getAttribute('aria-label')) return;
+              if (!isVisibleElement(node.closest('[role="article"]') || node)) return;
+              seen.add(key);
+              nodes.push(node);
+            });
           });
         });
 
-        return nodes;
+        return nodes.sort((a, b) => {
+          const aRect = (a.closest('[role="article"]') || a).getBoundingClientRect();
+          const bRect = (b.closest('[role="article"]') || b).getBoundingClientRect();
+          if (aRect.top !== bRect.top) return aRect.top - bRect.top;
+          return aRect.left - bRect.left;
+        });
       }
 
       function normalizeText(value) {
         return String(value || '').replace(/\s+/g, ' ').trim();
       }
 
+      function normalizeSearchText(value) {
+        return normalizeText(value)
+          .normalize('NFD')
+          .replace(/[\u0300-\u036f]/g, '')
+          .toLowerCase();
+      }
+
       function isOwnMessage(node) {
-        const label = node.getAttribute('aria-label') || '';
-        return /\bYou\b|Bạn|Báº¡n|bạn/i.test(label);
+        const label = normalizeSearchText(node.getAttribute('aria-label') || '');
+        return /\byou\b|\bban\b|sent by you|message from you/.test(label);
       }
 
       function extractMessageBodyFromLabel(label) {
@@ -337,42 +379,102 @@ async function sendMessengerMessage({ url, message, profileDir, autoReactEnabled
         const label = node.getAttribute('aria-label') || '';
         const atMatch = label.match(/^At\s+(.+?)(?:,\s*(?:You|Bạn|Báº¡n|[^:]+)(?::|$)|\s+by\s+|$)/i);
         const rawTime = atMatch ? atMatch[1].trim() : '';
-        if (!rawTime) return null;
+        const source = rawTime || label;
 
-        const normalized = rawTime.replace(/\u202f/g, ' ').replace(/\s+/g, ' ');
+        const normalized = source.replace(/\u202f/g, ' ').replace(/\s+/g, ' ');
         const direct = new Date(normalized);
         if (!Number.isNaN(direct.getTime())) return direct.getTime();
 
-        const timeMatch = normalized.match(/(\d{1,2}):(\d{2})\s*(AM|PM|am|pm)?/);
+        const timeMatch = normalized.match(/\b(\d{1,2}):(\d{2})\s*(AM|PM|am|pm|SA|CH|sa|ch)?\b/);
         if (!timeMatch) return null;
 
         const date = new Date(fallbackTimestamp);
         let hour = Number(timeMatch[1]);
         const minute = Number(timeMatch[2]);
         const meridiem = timeMatch[3] ? timeMatch[3].toLowerCase() : '';
-        if (meridiem === 'pm' && hour < 12) hour += 12;
-        if (meridiem === 'am' && hour === 12) hour = 0;
+        if ((meridiem === 'pm' || meridiem === 'ch') && hour < 12) hour += 12;
+        if ((meridiem === 'am' || meridiem === 'sa') && hour === 12) hour = 0;
         date.setHours(hour, minute, 0, 0);
         return date.getTime();
       }
 
-      async function waitForSentMessage(sentText, timeoutMs = 8000) {
-        const endTime = Date.now() + timeoutMs;
-        const normalizedMessage = normalizeText(sentText);
+      function parseMessageTimeFromAriaLabel(ariaLabel, scheduledSentAt) {
+        const searchable = normalizeSearchText(ariaLabel);
+        const timeMatch = searchable.match(/\bluc\s+(\d{1,2}):(\d{2})\b/) || searchable.match(/\b(\d{1,2}):(\d{2})\b/);
+        if (!timeMatch) return null;
 
-        while (Date.now() < endTime) {
-          const ownMatches = getMessageNodes().filter((node) => {
-            if (!isOwnMessage(node)) return false;
-            const labelBody = extractMessageBodyFromLabel(node.getAttribute('aria-label') || '');
-            const visibleText = normalizeText(node.innerText || node.textContent || '');
-            return labelBody === normalizedMessage || visibleText.includes(normalizedMessage);
-          });
+        const scheduledDate = new Date(scheduledSentAt);
+        const messageDate = new Date(scheduledSentAt);
+        messageDate.setHours(Number(timeMatch[1]), Number(timeMatch[2]), 0, 0);
 
-          if (ownMatches.length) return ownMatches[ownMatches.length - 1];
-          await sleep(350);
+        if (messageDate.getTime() - scheduledDate.getTime() > 12 * 60 * 60 * 1000) {
+          messageDate.setDate(messageDate.getDate() - 1);
+        } else if (scheduledDate.getTime() - messageDate.getTime() > 12 * 60 * 60 * 1000) {
+          messageDate.setDate(messageDate.getDate() + 1);
         }
 
-        return null;
+        return messageDate.getTime();
+      }
+
+      function getMessageSenderFromAriaLabel(ariaLabel) {
+        const searchable = normalizeSearchText(ariaLabel);
+        const sentByMatch = searchable.match(/tin nhan do\s+(.+?)\s+gui\s+luc/);
+        if (sentByMatch) return normalizeText(sentByMatch[1]);
+
+        const timePrefixMatch = searchable.match(/\bluc\s+\d{1,2}:\d{2},\s*([^:]+):/);
+        if (timePrefixMatch) return normalizeText(timePrefixMatch[1]);
+
+        const englishMatch = searchable.match(/^at\s+.+?,\s*([^:]+):/);
+        if (englishMatch) return normalizeText(englishMatch[1]);
+
+        return '';
+      }
+
+      function getAutoReactMessageMeta(node, scheduledSentAt, windowStart, windowEnd) {
+        const id = node.getAttribute('data-message-id') || '';
+        const ariaLabel = node.getAttribute('aria-label') || '';
+        const searchable = normalizeSearchText(ariaLabel);
+        const sender = getMessageSenderFromAriaLabel(ariaLabel);
+        const messageTime = parseMessageTimeFromAriaLabel(ariaLabel, scheduledSentAt);
+        const isMine = /\bban\s*:/.test(searchable)
+          || /tin nhan do ban\b/.test(searchable)
+          || /\byou\s*:/.test(searchable)
+          || /sent by you|message from you/.test(searchable);
+        const alreadyReacted = messageHasOwnLikePill(node) || messageHasAnyReactionPill(node);
+        const inWindow = Boolean(messageTime && messageTime >= windowStart && messageTime <= windowEnd);
+
+        return {
+          id,
+          ariaLabel,
+          sender,
+          messageTime,
+          isMine,
+          inWindow,
+          alreadyReacted
+        };
+      }
+
+      function logAutoReactMessage(meta) {
+        console.log("[AutoReact] message", {
+          id: meta.id,
+          ariaLabel: meta.ariaLabel,
+          sender: meta.sender,
+          messageTime: meta.messageTime ? new Date(meta.messageTime) : null,
+          isMine: meta.isMine,
+          inWindow: meta.inWindow,
+          alreadyReacted: meta.alreadyReacted
+        });
+      }
+
+      function getAutoReactSkipReason(meta, node) {
+        if (!meta.id) return 'missing data-message-id';
+        if (!meta.ariaLabel) return 'missing aria-label';
+        if (!meta.messageTime) return 'missing message time';
+        if (meta.isMine) return 'own message';
+        if (!meta.inWindow) return 'outside window';
+        if (meta.alreadyReacted) return 'already reacted';
+        if (shouldSkipAutoReactMessage(node)) return 'skip keyword';
+        return '';
       }
 
       function findReactionTrigger(messageNode) {
@@ -392,9 +494,26 @@ async function sendMessengerMessage({ url, message, profileDir, autoReactEnabled
           '[role="button"][aria-label*="reaction"]',
           '[role="button"][aria-label*="Bày tỏ"]',
           '[role="button"][aria-label*="Cảm xúc"]',
-          '[role="button"][aria-label*="Thả cảm xúc"]'
+          '[role="button"][aria-label*="Thả cảm xúc"]',
+          '[aria-label*="React"]',
+          '[aria-label*="Reaction"]',
+          '[aria-label*="Bày tỏ"]',
+          '[aria-label*="Cảm xúc"]',
+          'button',
+          '[role="button"]',
+          '[tabindex="0"]'
         ];
         const seen = new Set();
+
+        function isReactionTriggerCandidate(candidate) {
+          if (!isVisibleElement(candidate)) return false;
+          if (candidate.closest('[aria-label="Messages reactions"]')) return false;
+          const searchable = getElementSearchText(candidate);
+          if (/message reactions|click to remove|remove|go cam xuc|\bgo\b|sent|message sent|show more emojis|close|dong/.test(searchable)) {
+            return false;
+          }
+          return /react|reaction|add reaction|bay to|cam xuc|tha cam xuc/.test(searchable);
+        }
 
         for (const scope of scopes) {
           for (const selector of selectors) {
@@ -403,14 +522,7 @@ async function sendMessengerMessage({ url, message, profileDir, autoReactEnabled
               seen.add(candidate);
               return true;
             });
-            const button = candidates.find((candidate) => {
-              const label = candidate.getAttribute('aria-label') || '';
-              const textContent = candidate.innerText || candidate.textContent || '';
-              const combined = `${label} ${textContent}`;
-              if (candidate.closest('[aria-label="Messages reactions"], [role="dialog"], [aria-modal="true"]')) return false;
-              if (/message reactions|click to remove|remove|gỡ|sent|message sent|show more emojis|close/i.test(combined)) return false;
-              return /react|reaction|bày tỏ|cảm xúc|thả cảm xúc/i.test(combined);
-            });
+            const button = candidates.find(isReactionTriggerCandidate);
             if (button) return button;
           }
         }
@@ -419,11 +531,11 @@ async function sendMessengerMessage({ url, message, profileDir, autoReactEnabled
       }
 
       function findReactionMenu() {
-        const labeledMenu = document.querySelector('[aria-label="Messages reactions"][role="menu"], [role="menu"][aria-label*="reaction"], [role="menu"][aria-label*="Reaction"]');
+        const labeledMenu = document.querySelector('[aria-label="Messages reactions"][role="menu"], [role="menu"][aria-label*="reaction"], [role="menu"][aria-label*="Reaction"], [role="menu"][aria-label*="Cảm xúc"], [role="dialog"][aria-label*="reaction"], [role="dialog"][aria-label*="Cảm xúc"]');
         if (labeledMenu) return labeledMenu;
 
         const reactionAltPattern = /^(?:\u2764|\u{1F606}|\u{1F62E}|\u{1F622}|\u{1F621}|\u{1F44D}|\u{1F44E}|\u{1F525}|\u{1F923}|\u{1F60D})$/u;
-        return Array.from(document.querySelectorAll('[role="menu"]')).find((menu) => {
+        return Array.from(document.querySelectorAll('[role="menu"], [role="dialog"], [aria-label*="reaction"], [aria-label*="Reaction"], [aria-label*="Cảm xúc"]')).find((menu) => {
           const rect = menu.getBoundingClientRect();
           if (rect.width <= 0 || rect.height <= 0) return false;
           if (!menu.querySelector('[role="menuitemradio"], [role="menuitem"], [role="button"], button')) return false;
@@ -442,8 +554,8 @@ async function sendMessengerMessage({ url, message, profileDir, autoReactEnabled
           const textContent = candidate.innerText || candidate.textContent || '';
           const imageAlt = Array.from(candidate.querySelectorAll('img[alt]')).map((image) => image.getAttribute('alt')).join(' ');
           const combined = `${label} ${textContent} ${imageAlt}`;
-          const searchable = combined.normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase();
-          return (combined.includes(thumbsUp) || /like|thumbs up|thich/.test(searchable)) && !/\b(?:unlike|remove|go)\b/.test(searchable);
+          const searchable = normalizeSearchText(combined);
+          return (combined.includes(thumbsUp) || /like|thumbs up|thich/.test(searchable)) && !/(?:unlike|remove|go cam xuc|\bgo\b)/.test(searchable);
         });
         if (normalizedLikeItem) return normalizedLikeItem;
 
@@ -468,7 +580,8 @@ async function sendMessengerMessage({ url, message, profileDir, autoReactEnabled
             const textContent = candidate.innerText || candidate.textContent || '';
             const imageAlt = Array.from(candidate.querySelectorAll('img[alt]')).map((image) => image.getAttribute('alt')).join(' ');
             const combined = `${label} ${textContent} ${imageAlt}`;
-            return /like|thumbs up|thích|👍/i.test(combined) && !/unlike|remove|gỡ/i.test(combined);
+            const searchable = normalizeSearchText(combined);
+            return (combined.includes(thumbsUp) || /like|thumbs up|thich/.test(searchable)) && !/unlike|remove|go cam xuc|\bgo\b/.test(searchable);
           });
           if (button) return button;
         }
@@ -476,18 +589,45 @@ async function sendMessengerMessage({ url, message, profileDir, autoReactEnabled
         return null;
       }
 
+      function isExistingOwnLikeReactionButton(button) {
+        if (!button) return false;
+        const searchable = getElementSearchText(button);
+        const stateText = normalizeSearchText([
+          button.getAttribute('aria-checked') || '',
+          button.getAttribute('aria-pressed') || '',
+          button.getAttribute('aria-selected') || '',
+          button.getAttribute('data-checked') || ''
+        ].join(' '));
+        return (
+          /true|checked|selected|pressed/.test(stateText) ||
+          /unlike|remove reaction|click to remove|go cam xuc|\bgo\b/.test(searchable)
+        );
+      }
+
       function messageHasOwnLikePill(messageNode) {
         const article = messageNode.closest('[role="article"]') || messageNode;
-        const label = article.getAttribute('aria-label') || '';
-        const textContent = article.innerText || article.textContent || '';
-        if (/click to remove|remove reaction|gỡ cảm xúc|gỡ/i.test(`${label} ${textContent}`)) return true;
+        const searchable = getElementSearchText(article);
+        if (/click to remove|remove reaction|go cam xuc|\bgo\b/.test(searchable)) return true;
 
         return Array.from(article.querySelectorAll('img[alt]')).some((image) => {
           const alt = image.getAttribute('alt') || '';
-          const imageLabel = `${image.getAttribute('aria-label') || ''} ${image.closest('[aria-label]')?.getAttribute('aria-label') || ''}`;
+          const imageLabel = normalizeSearchText(`${image.getAttribute('aria-label') || ''} ${image.closest('[aria-label]')?.getAttribute('aria-label') || ''}`);
           const width = Number(image.getAttribute('width') || image.width || 0);
           const height = Number(image.getAttribute('height') || image.height || 0);
-          return /^(👍|ðŸ‘)$/.test(alt) && /you|bạn|ban|của bạn/i.test(imageLabel) && width <= 32 && height <= 32;
+          return alt === '\u{1F44D}' && /you|ban|cua ban/.test(imageLabel) && width <= 32 && height <= 32;
+        });
+      }
+
+      function messageHasAnyReactionPill(messageNode) {
+        const article = messageNode.closest('[role="article"]') || messageNode;
+        const thumbsUp = '\u{1F44D}';
+        return Array.from(article.querySelectorAll('[aria-label], img[alt]')).some((node) => {
+          const label = normalizeSearchText(node.getAttribute('aria-label') || '');
+          const alt = node.getAttribute('alt') || '';
+          const width = Number(node.getAttribute('width') || node.width || 0);
+          const height = Number(node.getAttribute('height') || node.height || 0);
+          return (/cam xuc|reaction/.test(label) && /thumb|like|thich|cam xuc/.test(label))
+            || (alt === thumbsUp && width <= 32 && height <= 32);
         });
       }
 
@@ -524,21 +664,31 @@ async function sendMessengerMessage({ url, message, profileDir, autoReactEnabled
           if (shouldSkipAutoReactMessage(messageNode) || messageHasOwnLikePill(messageNode)) return true;
 
           messageNode.scrollIntoView({ block: 'center', inline: 'nearest' });
+          messageNode.dispatchEvent(new PointerEvent('pointerover', { bubbles: true, cancelable: true, composed: true, pointerType: 'mouse' }));
+          messageNode.dispatchEvent(new PointerEvent('pointerenter', { bubbles: true, cancelable: true, composed: true, pointerType: 'mouse' }));
           messageNode.dispatchEvent(createMouseEvent('mouseover'));
+          messageNode.dispatchEvent(createMouseEvent('mouseenter'));
           messageNode.dispatchEvent(createMouseEvent('mousemove'));
-          await sleep(200);
+          await sleep(450);
 
           const trigger = findReactionTrigger(messageNode);
           if (!trigger) return false;
 
+          trigger.dispatchEvent(new PointerEvent('pointerover', { bubbles: true, cancelable: true, composed: true, pointerType: 'mouse' }));
+          trigger.dispatchEvent(new PointerEvent('pointerdown', { bubbles: true, cancelable: true, composed: true, pointerType: 'mouse' }));
           trigger.dispatchEvent(createMouseEvent('mousedown'));
+          trigger.dispatchEvent(new PointerEvent('pointerup', { bubbles: true, cancelable: true, composed: true, pointerType: 'mouse' }));
           trigger.dispatchEvent(createMouseEvent('mouseup'));
           trigger.dispatchEvent(createMouseEvent('click'));
-          await sleep(350);
+          if (typeof trigger.click === 'function') {
+            trigger.click();
+          }
+          await sleep(650);
 
           if (closeMessageReactionsModal()) return true;
           const likeButton = findLikeReactionButton();
           if (!likeButton) return false;
+          if (isExistingOwnLikeReactionButton(likeButton) || messageHasOwnLikePill(messageNode)) return true;
 
           likeButton.dispatchEvent(new PointerEvent('pointerdown', { bubbles: true, cancelable: true, composed: true, pointerType: 'mouse' }));
           likeButton.dispatchEvent(createMouseEvent('mousedown'));
@@ -559,34 +709,81 @@ async function sendMessengerMessage({ url, message, profileDir, autoReactEnabled
         return node.getAttribute('data-message-id') || node.getAttribute('aria-label') || normalizeText(node.textContent || '');
       }
 
-      function isIncomingMessageAfterSent(node, sentAt, windowMs) {
-        if (isOwnMessage(node) || shouldSkipAutoReactMessage(node)) return false;
-        const timestamp = parseMessageTime(node, sentAt);
-        if (!timestamp) return false;
-        return timestamp >= sentAt && timestamp <= sentAt + windowMs;
+      async function waitForMessengerRender() {
+        await sleep(1000);
       }
 
-      function watchIncomingMessagesForAutoLike(sentAt, windowMs, reactedIds) {
-        const endTime = sentAt + windowMs;
+      async function runBackfillReact(scheduledSentAt, reactedIds = new Set()) {
+        const windowMs = 5 * 60 * 1000;
+        const scheduledTime = scheduledSentAt instanceof Date ? scheduledSentAt.getTime() : Number(scheduledSentAt) || Date.now();
+        const windowStart = scheduledTime - windowMs;
+        let reacted = 0;
+
+        console.log("[AutoReact] backfill started");
+        const messages = getMessageNodes();
+        console.log("[AutoReact] found messages", messages.length);
+
+        for (const node of messages) {
+          const meta = getAutoReactMessageMeta(node, scheduledTime, windowStart, scheduledTime);
+          logAutoReactMessage(meta);
+          if (meta.id && (!meta.messageTime || meta.messageTime <= scheduledTime)) reactedIds.add(meta.id);
+
+          const reason = getAutoReactSkipReason(meta, node);
+          if (reason) {
+            console.log("[AutoReact] skipped", reason);
+            continue;
+          }
+
+          console.log("[AutoReact] backfill react target", meta.id);
+          const didReact = await reactLikeToMessage(node);
+          if (didReact) {
+            reacted += 1;
+          }
+        }
+
+        console.log("[AutoReact] backfill finished");
+        return { reacted };
+      }
+
+      function logLiveMessage(meta) {
+        console.log("[AutoReact] live message detected", {
+          id: meta.id,
+          ariaLabel: meta.ariaLabel,
+          messageTime: meta.messageTime ? new Date(meta.messageTime) : null,
+          isMine: meta.isMine,
+          alreadyReacted: meta.alreadyReacted
+        });
+      }
+
+      function startLiveReactObserver(scheduledSentAt, reactedIds = new Set()) {
+        const scheduledTime = scheduledSentAt instanceof Date ? scheduledSentAt.getTime() : Number(scheduledSentAt) || Date.now();
+        const liveWindowStart = new Date(scheduledTime);
+        liveWindowStart.setSeconds(0, 0);
         let isScanning = false;
+        console.log("[AutoReact] live observer started");
 
         const scanAndReact = async () => {
-          if (Date.now() > endTime + 15000) return;
           if (isScanning) return;
           isScanning = true;
 
           try {
-            const targets = getMessageNodes().filter((node) => {
-              const key = getMessageNodeKey(node);
-              if (!key || reactedIds.has(key)) return false;
-              return isIncomingMessageAfterSent(node, sentAt, windowMs);
-            });
+            const messages = getMessageNodes();
+            for (const node of messages) {
+              const meta = getAutoReactMessageMeta(node, scheduledTime, liveWindowStart.getTime(), Number.POSITIVE_INFINITY);
+              if (!meta.id || reactedIds.has(meta.id)) continue;
+              logLiveMessage(meta);
 
-            for (const target of targets) {
-              const key = getMessageNodeKey(target);
-              if (!key || reactedIds.has(key)) continue;
-              reactedIds.add(key);
-              await reactLikeToMessage(target);
+              const reason = getAutoReactSkipReason(meta, node);
+              if (reason) {
+                console.log("[AutoReact] live skipped", reason);
+                if (reason !== 'missing message time') reactedIds.add(meta.id);
+                continue;
+              }
+
+              console.log("[AutoReact] live react target", meta.id);
+              reactedIds.add(meta.id);
+              const didReact = await reactLikeToMessage(node);
+              if (!didReact) reactedIds.delete(meta.id);
             }
           } finally {
             isScanning = false;
@@ -595,60 +792,22 @@ async function sendMessengerMessage({ url, message, profileDir, autoReactEnabled
 
         const observer = new MutationObserver(() => {
           scanAndReact();
-          if (Date.now() > endTime + 15000) observer.disconnect();
         });
 
         observer.observe(document.body, { childList: true, subtree: true });
-
-        const intervalId = setInterval(() => {
-          scanAndReact();
-          if (Date.now() > endTime + 15000) {
-            clearInterval(intervalId);
-            observer.disconnect();
-          }
-        }, 10000);
+        scanAndReact();
+        setInterval(scanAndReact, 10000);
+        return observer;
       }
 
-      async function autoReactLikeAroundSentMessage(sentText) {
-        const sentMessage = await waitForSentMessage(sentText, 8000);
-        if (!sentMessage) return { reacted: 0, reason: 'Sent message not found for reaction scan' };
-
-        const sentAt = parseMessageTime(sentMessage, Date.now()) || Date.now();
-        const beforeWindowMs = 5 * 60 * 1000;
-        const afterWindowMs = 5 * 60 * 1000;
+      async function autoReactLikeAroundSentMessage(sentText, scheduledSentAt = Date.now()) {
+        const scheduledTime = Number(scheduledSentAt) || Date.now();
         const reactedIds = new Set();
-        const messages = getMessageNodes();
-        const sentIndex = messages.indexOf(sentMessage);
-        const beforePool = sentIndex >= 0 ? messages.slice(Math.max(0, sentIndex - 12), sentIndex) : messages.slice(-12);
-        const afterPool = sentIndex >= 0 ? messages.slice(sentIndex + 1, Math.min(messages.length, sentIndex + 9)) : [];
-
-        const beforeTargets = beforePool.filter((node) => {
-          if (node === sentMessage || isOwnMessage(node) || shouldSkipAutoReactMessage(node)) return false;
-          const timestamp = parseMessageTime(node, sentAt);
-          if (!timestamp) return false;
-          return timestamp <= sentAt && sentAt - timestamp <= beforeWindowMs;
-        });
-        const afterTargets = afterPool.filter((node) => {
-          if (node === sentMessage || isOwnMessage(node) || shouldSkipAutoReactMessage(node)) return false;
-          const timestamp = parseMessageTime(node, sentAt);
-          if (!timestamp) return false;
-          return timestamp >= sentAt && timestamp - sentAt <= afterWindowMs;
-        });
-        const targets = [...beforeTargets, ...afterTargets];
-
-        let reacted = 0;
-        for (const target of targets) {
-          const key = getMessageNodeKey(target);
-          if (!key || reactedIds.has(key)) continue;
-          reactedIds.add(key);
-          const didReact = await reactLikeToMessage(target);
-          if (didReact) {
-            reacted += 1;
-          }
-        }
-
-        watchIncomingMessagesForAutoLike(sentAt, afterWindowMs, reactedIds);
-        return { reacted };
+        console.log("[AutoReact] scheduledSentAt", new Date(scheduledTime));
+        await waitForMessengerRender();
+        const result = await runBackfillReact(scheduledTime, reactedIds);
+        startLiveReactObserver(scheduledTime, reactedIds);
+        return result;
       }
 
       closeBlockingDialog();
@@ -667,10 +826,11 @@ async function sendMessengerMessage({ url, message, profileDir, autoReactEnabled
       if (!sent) {
         return { status: 'failed', reason: 'Send button not found or click failed.' };
       }
+      const scheduledSentAt = Date.now();
 
       await sleep(500);
       if (shouldAutoReact) {
-        await autoReactLikeAroundSentMessage(text);
+        await autoReactLikeAroundSentMessage(text, scheduledSentAt);
       }
       return { status: 'sent', autoReactEnabled: shouldAutoReact };
   }, { text: message, shouldAutoReact: autoReactEnabled });

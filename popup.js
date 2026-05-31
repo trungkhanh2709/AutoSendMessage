@@ -67,15 +67,21 @@ function formatDateTimeLocalValue(date) {
   return `${year}-${month}-${day}T${hour}:${minute}`;
 }
 
-function setQuickTimeToday(hour) {
+function formatQuickTimeLabel(hour, minute) {
+  const hour12 = hour % 12 || 12;
+  const suffix = hour < 12 ? 'AM' : 'PM';
+  return `${hour12}:${String(minute).padStart(2, '0')} ${suffix}`;
+}
+
+function setQuickTimeToday(hour, minute = 0) {
   const date = new Date();
-  date.setHours(hour, 0, 0, 0);
+  date.setHours(hour, minute, 0, 0);
 
   scheduledAtInput.disabled = false;
   scheduledAtInput.setAttribute('required', 'required');
   scheduledAtInput.value = formatDateTimeLocalValue(date);
 
-  const label = hour === 9 ? '9 AM' : hour === 14 ? '2 PM' : '9 PM';
+  const label = formatQuickTimeLabel(hour, minute);
   if (date.getTime() <= Date.now()) {
     showStatus(`${label} hôm nay đã qua. Chọn giờ khác nếu muốn lưu lịch.`, true);
     return;
@@ -760,7 +766,7 @@ saveChatLinkButton.addEventListener('click', saveCurrentChatLink);
 
 quickTimeButtons.forEach((button) => {
   button.addEventListener('click', () => {
-    setQuickTimeToday(Number(button.dataset.hour));
+    setQuickTimeToday(Number(button.dataset.hour), Number(button.dataset.minute || 0));
   });
 });
 
