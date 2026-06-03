@@ -10,7 +10,6 @@ const chatLinksModal = document.getElementById('chatLinksModal');
 const chatLinkModalStatus = document.getElementById('chatLinkModalStatus');
 const savedChatList = document.getElementById('savedChatList');
 const savedChatCount = document.getElementById('savedChatCount');
-const messageInput = document.getElementById('message');
 const sendNowButton = document.getElementById('sendNow');
 const scheduledAtInput = document.getElementById('scheduledAt');
 const repeatDailyInput = document.getElementById('repeatDaily');
@@ -22,7 +21,18 @@ const clearDateFilterButton = document.getElementById('clearDateFilter');
 const nearestScheduleText = document.getElementById('nearestSchedule');
 const toggleHistoryButton = document.getElementById('toggleHistory');
 const historyContent = document.getElementById('historyContent');
-const quickTimeButtons = document.querySelectorAll('.quick-time');
+const singleScheduleTimeInput = document.getElementById('singleScheduleTime');
+const singleScheduleMessageInput = document.getElementById('singleScheduleMessage');
+const singleShouldReactInput = document.getElementById('singleShouldReact');
+const openMultipleScheduleModalButton = document.getElementById('openMultipleScheduleModal');
+const closeMultipleScheduleModalButton = document.getElementById('closeMultipleScheduleModal');
+const multipleScheduleModal = document.getElementById('multipleScheduleModal');
+const multipleScheduleSummary = document.getElementById('multipleScheduleSummary');
+const multipleScheduleWarning = document.getElementById('multipleScheduleWarning');
+const saveMultipleScheduleButton = document.getElementById('saveMultipleSchedule');
+const cancelMultipleScheduleButton = document.getElementById('cancelMultipleSchedule');
+const scheduleItemsList = document.getElementById('scheduleItemsList');
+const addScheduleTimeButton = document.getElementById('addScheduleTime');
 const tabButtons = document.querySelectorAll('.tab-button');
 const tabPanels = document.querySelectorAll('.tab-panel');
 const autoReactEnabledInput = document.getElementById('autoReactEnabled');
@@ -34,6 +44,11 @@ let editingId = null;
 let cachedSchedules = [];
 let cachedChatLinks = [];
 let isHistoryCollapsed = true;
+let scheduleMode = 'single';
+let currentScheduleItems = [];
+
+const DEFAULT_SCHEDULE_TIMES = ['09:00', '14:00'];
+const QUICK_SCHEDULE_TIMES = ['09:00', '14:00', '21:00'];
 
 function formatDateTime(timestamp) {
   const date = new Date(timestamp);
@@ -65,6 +80,30 @@ function formatDateTimeLocalValue(date) {
   const hour = String(date.getHours()).padStart(2, '0');
   const minute = String(date.getMinutes()).padStart(2, '0');
   return `${year}-${month}-${day}T${hour}:${minute}`;
+}
+
+function formatDateInputValue(date) {
+  const year = date.getFullYear();
+  const month = String(date.getMonth() + 1).padStart(2, '0');
+  const day = String(date.getDate()).padStart(2, '0');
+  return `${year}-${month}-${day}`;
+}
+
+function formatTimeValue(date) {
+  const hour = String(date.getHours()).padStart(2, '0');
+  const minute = String(date.getMinutes()).padStart(2, '0');
+  return `${hour}:${minute}`;
+}
+
+function isValidTimeValue(time) {
+  return /^([01]\d|2[0-3]):[0-5]\d$/.test(time);
+}
+
+function createScheduleTimestamp(dateValue, timeValue) {
+  if (!dateValue || !isValidTimeValue(timeValue)) return NaN;
+  const [year, month, day] = dateValue.split('-').map(Number);
+  const [hour, minute] = timeValue.split(':').map(Number);
+  return new Date(year, month - 1, day, hour, minute, 0, 0).getTime();
 }
 
 function formatQuickTimeLabel(hour, minute) {
@@ -112,8 +151,45 @@ function getScheduleSortTime(schedule) {
   return schedule.createdAt || schedule.scheduledAt || schedule.lastRunAt || 0;
 }
 
+function getScheduleItemsText(schedule) {
+  return normalizeScheduleItems(schedule)
+    .map((item) => `${item.time} - ${item.message || '(empty)'}${item.shouldReact === false ? ' (no react)' : ' (react)'}`)
+    .join(', ');
+}
+
+function isMultipleSchedule(schedule) {
+  return normalizeScheduleMode(schedule) === 'multiple';
+}
+
+function getScheduleItemStatusLabel(item) {
+  if (item.status === 'completed') return '✅ Completed';
+  if (item.status === 'failed') return '❌ Failed';
+  return '⏳ Pending';
+}
+
+function getScheduleItemStatsText(_schedule, items) {
+  const total = items.length;
+  const completed = items.filter((item) => item.status === 'completed').length;
+  const failed = items.filter((item) => item.status === 'failed').length;
+  const pending = total - completed - failed;
+  const parts = [`${total} Messages`];
+  if (completed) parts.push(`${completed} Completed`);
+  if (failed) parts.push(`${failed} Failed`);
+  if (pending) parts.push(`${pending} Pending`);
+  return parts.join(' · ');
+}
+
+function getScheduleStatsText(schedule, items) {
+  const total = items.length;
+  if (schedule.status === 'completed' || schedule.status === 'sent') return `${total} / ${total} Sent`;
+  if (schedule.status === 'failed' || schedule.status === 'error') return `${total} Messages · Failed`;
+  const pending = schedule.status === 'pending' ? total : 0;
+  if (pending) return `${total} Messages · ${pending} Pending`;
+  return `${total} Messages · ${getStatusLabel(schedule.status)}`;
+}
+
 function getHistoryGroupKey(schedule) {
-  if (schedule.lastError || schedule.status === 'failed' || schedule.status === 'error') return 'failed';
+  if (schedule.lastError || schedule.status === 'failed' || schedule.status === 'partial_failed' || schedule.status === 'error') return 'failed';
   if (schedule.status === 'completed' || schedule.status === 'sent') return 'completed';
   return 'pending';
 }
@@ -164,6 +240,265 @@ function showStatus(text, isError = false) {
 function clearStatus() {
   statusMessage.textContent = '';
   statusMessage.className = 'status';
+}
+
+function makeScheduleItem(time = '', message = '', shouldReact = true) {
+  return {
+    id: `item_${Date.now()}_${Math.random().toString(16).slice(2)}`,
+    time,
+    message,
+    shouldReact
+  };
+}
+
+function normalizeScheduleItems(schedule) {
+  const source = schedule?.scheduleMode === 'single' && schedule.scheduleItem
+    ? [schedule.scheduleItem]
+    : Array.isArray(schedule?.scheduleItems) && schedule.scheduleItems.length
+    ? schedule.scheduleItems
+    : Array.isArray(schedule?.scheduleTimes) && schedule.scheduleTimes.length
+      ? schedule.scheduleTimes.map((item) => ({ ...item, message: item.message || schedule?.message || '' }))
+    : [{
+        id: 'item_1',
+        time: schedule?.sendTime || (schedule?.scheduledAt ? formatTimeValue(new Date(schedule.scheduledAt)) : '09:00'),
+        message: schedule?.message || '',
+        shouldReact: true
+      }];
+
+  return source.map((item, index) => ({
+    id: item.id || `item_${index + 1}`,
+    time: item.time || '',
+    message: item.message || '',
+    shouldReact: item.shouldReact !== false,
+    status: item.status || 'pending',
+    executedAt: item.executedAt || null,
+    error: item.error || null
+  }));
+}
+
+function normalizeScheduleMode(schedule) {
+  if (schedule?.scheduleMode === 'multiple') return 'multiple';
+  if (!schedule?.scheduleMode && Array.isArray(schedule?.scheduleItems) && schedule.scheduleItems.length > 1) return 'multiple';
+  return 'single';
+}
+
+function normalizeSingleScheduleItem(schedule) {
+  const firstItem = normalizeScheduleItems(schedule)[0] || makeScheduleItem('09:00', '', true);
+  return {
+    id: firstItem.id || 'item_1',
+    time: firstItem.time || '',
+    message: firstItem.message || '',
+    shouldReact: firstItem.shouldReact !== false
+  };
+}
+
+function setDefaultScheduleDate() {
+  if (scheduledAtInput.value) return;
+  scheduledAtInput.value = formatDateInputValue(new Date());
+}
+
+function setScheduleItems(items) {
+  currentScheduleItems = items.map((item, index) => ({
+    id: item.id || `item_${index + 1}`,
+    time: item.time || '',
+    message: item.message || '',
+    shouldReact: item.shouldReact !== false
+  }));
+  renderScheduleItems();
+  updateMultipleScheduleSummary();
+}
+
+function renderScheduleItems() {
+  scheduleItemsList.innerHTML = '';
+
+  currentScheduleItems.forEach((item, index) => {
+    const row = document.createElement('div');
+    row.className = 'schedule-time-item';
+
+    const header = document.createElement('div');
+    header.className = 'schedule-time-header';
+
+    const label = document.createElement('strong');
+    label.textContent = `Message #${index + 1}`;
+
+    const removeButton = document.createElement('button');
+    removeButton.type = 'button';
+    removeButton.className = 'secondary danger-text';
+    removeButton.textContent = '🗑 Remove';
+    removeButton.disabled = currentScheduleItems.length <= 2;
+    removeButton.addEventListener('click', () => {
+      if (currentScheduleItems.length <= 2) return;
+      currentScheduleItems = currentScheduleItems.filter((scheduleItem) => scheduleItem.id !== item.id);
+      renderScheduleItems();
+      updateMultipleScheduleSummary();
+    });
+
+    header.appendChild(label);
+    header.appendChild(removeButton);
+
+    const timeField = document.createElement('label');
+    timeField.className = 'schedule-item-field';
+    const timeLabel = document.createElement('span');
+    timeLabel.textContent = '🕒 Time';
+    const timeInput = document.createElement('input');
+    timeInput.type = 'time';
+    timeInput.required = true;
+    timeInput.value = item.time;
+    timeInput.addEventListener('input', () => {
+      item.time = timeInput.value;
+      updateMultipleScheduleSummary();
+    });
+    timeField.appendChild(timeLabel);
+    timeField.appendChild(timeInput);
+
+    const quickButtons = document.createElement('div');
+    quickButtons.className = 'quick-time-buttons';
+    QUICK_SCHEDULE_TIMES.forEach((time) => {
+      const button = document.createElement('button');
+      button.type = 'button';
+      button.className = 'secondary quick-time';
+      button.textContent = time;
+      button.addEventListener('click', () => {
+        item.time = time;
+        timeInput.value = time;
+        updateMultipleScheduleSummary();
+      });
+      quickButtons.appendChild(button);
+    });
+
+    const messageField = document.createElement('label');
+    messageField.className = 'schedule-item-field';
+    const messageLabel = document.createElement('span');
+    messageLabel.textContent = '💬 Message';
+    const messageInput = document.createElement('textarea');
+    messageInput.rows = 3;
+    messageInput.required = true;
+    messageInput.placeholder = 'Nhap noi dung tin nhan cho khung gio nay...';
+    messageInput.value = item.message;
+    messageInput.addEventListener('input', () => {
+      item.message = messageInput.value;
+      updateMultipleScheduleSummary();
+    });
+    messageField.appendChild(messageLabel);
+    messageField.appendChild(messageInput);
+
+    const reactOption = document.createElement('label');
+    reactOption.className = 'row option-row schedule-time-react';
+    const reactInput = document.createElement('input');
+    reactInput.type = 'checkbox';
+    reactInput.checked = item.shouldReact !== false;
+    reactInput.addEventListener('change', () => {
+      item.shouldReact = reactInput.checked;
+      updateMultipleScheduleSummary();
+    });
+    const reactText = document.createElement('span');
+    reactText.textContent = '👍 React before send';
+    reactOption.appendChild(reactInput);
+    reactOption.appendChild(reactText);
+
+    row.appendChild(header);
+    row.appendChild(timeField);
+    row.appendChild(quickButtons);
+    row.appendChild(messageField);
+    row.appendChild(reactOption);
+    scheduleItemsList.appendChild(row);
+  });
+}
+
+function setScheduleMode(mode) {
+  scheduleMode = mode === 'multiple' ? 'multiple' : 'single';
+  multipleScheduleSummary.classList.toggle('hidden', scheduleMode !== 'multiple');
+  updateMultipleModeButton();
+  updateMultipleScheduleSummary();
+}
+
+function setSingleScheduleItem(item) {
+  singleScheduleTimeInput.value = item.time || '09:00';
+  singleScheduleMessageInput.value = item.message || '';
+  singleShouldReactInput.checked = item.shouldReact !== false;
+}
+
+function getSingleScheduleItem() {
+  return {
+    id: 'item_1',
+    time: singleScheduleTimeInput.value,
+    message: singleScheduleMessageInput.value.trim(),
+    shouldReact: singleShouldReactInput.checked
+  };
+}
+
+function ensureMultipleScheduleItems() {
+  if (currentScheduleItems.length >= 2) return;
+  const singleItem = getSingleScheduleItem();
+  setScheduleItems(DEFAULT_SCHEDULE_TIMES.map((time, index) => (
+    makeScheduleItem(time, index === 0 ? singleItem.message : '', index === 0 ? singleItem.shouldReact : true)
+  )));
+}
+
+function updateMultipleScheduleSummary() {
+  if (!multipleScheduleSummary) return;
+  multipleScheduleSummary.innerHTML = '';
+  updateMultipleModeButton();
+  if (scheduleMode !== 'multiple') return;
+
+  const heading = document.createElement('strong');
+  heading.textContent = '📅 Multiple Schedule Configured';
+  multipleScheduleSummary.appendChild(heading);
+
+  const list = document.createElement('div');
+  list.className = 'multiple-summary-list';
+  currentScheduleItems.forEach((item) => {
+    const row = document.createElement('div');
+    row.className = 'multiple-summary-item';
+
+    const meta = document.createElement('div');
+    meta.className = 'multiple-summary-meta';
+    meta.textContent = `${item.time || '--:--'}  ${item.shouldReact !== false ? '✓ React' : '✗ React'}`;
+
+    const message = document.createElement('div');
+    message.className = 'multiple-summary-message';
+    const preview = item.message ? item.message.trim() : 'No message yet';
+    message.textContent = `"${preview.length > 80 ? `${preview.slice(0, 77)}...` : preview}"`;
+
+    row.appendChild(meta);
+    row.appendChild(message);
+    list.appendChild(row);
+  });
+  multipleScheduleSummary.appendChild(list);
+
+  const count = document.createElement('div');
+  count.className = 'multiple-summary-count';
+  count.textContent = `${currentScheduleItems.length} messages scheduled`;
+  multipleScheduleSummary.appendChild(count);
+
+  if (hasDuplicateScheduleItemTimes(currentScheduleItems)) {
+    const warning = document.createElement('div');
+    warning.className = 'multiple-summary-warning';
+    warning.textContent = 'Warning: some messages share the same time and will be sent separately.';
+    multipleScheduleSummary.appendChild(warning);
+  }
+}
+
+function updateMultipleModeButton() {
+  if (scheduleMode === 'multiple') {
+    openMultipleScheduleModalButton.textContent = `✏️ Edit Multiple Messages (${currentScheduleItems.length})`;
+    openMultipleScheduleModalButton.classList.add('multiple-mode-button--active');
+    return;
+  }
+
+  openMultipleScheduleModalButton.textContent = '+ Multiple Messages';
+  openMultipleScheduleModalButton.classList.remove('multiple-mode-button--active');
+}
+
+function openMultipleScheduleModal() {
+  ensureMultipleScheduleItems();
+  multipleScheduleWarning.textContent = '';
+  multipleScheduleWarning.className = 'status';
+  multipleScheduleModal.classList.remove('hidden');
+}
+
+function closeMultipleScheduleModal() {
+  multipleScheduleModal.classList.add('hidden');
 }
 
 function showSettingsStatus(text, isError = false) {
@@ -418,19 +753,53 @@ function closeChatLinksModal() {
 
 function getFormData(sendNow = false) {
   const groupChatUrl = groupChatUrlInput.value.trim();
-  const message = messageInput.value.trim();
-  const scheduledAtValue = new Date(scheduledAtInput.value).getTime();
-  const scheduledAt = sendNow ? Date.now() + 1000 : scheduledAtValue;
+  const scheduleDate = scheduledAtInput.value;
+  const scheduleItem = getSingleScheduleItem();
+  const scheduleItems = scheduleMode === 'multiple'
+    ? currentScheduleItems.map((item, index) => ({
+        id: item.id || `item_${index + 1}`,
+        time: item.time,
+        message: item.message.trim(),
+        shouldReact: item.shouldReact !== false
+      }))
+    : [scheduleItem];
+  const sortedScheduleItems = [...scheduleItems].sort((a, b) => a.time.localeCompare(b.time));
+  let nextItem = sortedScheduleItems.find((item) => createScheduleTimestamp(scheduleDate, item.time) > Date.now())
+    || sortedScheduleItems[0];
+  let scheduledAtValue = nextItem ? createScheduleTimestamp(scheduleDate, nextItem.time) : NaN;
   const repeatDaily = repeatDailyInput.checked;
-  return { groupChatUrl, message, scheduledAt, repeatDaily, sendNow };
+  if (!sendNow && repeatDaily && scheduledAtValue <= Date.now() && sortedScheduleItems.length) {
+    const nextDate = new Date(createScheduleTimestamp(scheduleDate, sortedScheduleItems[0].time));
+    nextDate.setDate(nextDate.getDate() + 1);
+    scheduledAtValue = nextDate.getTime();
+    nextItem = sortedScheduleItems[0];
+  }
+  const scheduledAt = sendNow ? Date.now() + 1000 : scheduledAtValue;
+  return { groupChatUrl, scheduleMode, scheduleDate, scheduleItem, scheduleItems, scheduledAt, repeatDaily, sendNow };
 }
 
 function validateForm(data) {
   if (!validateUrl(data.groupChatUrl)) {
     return 'Chọn nơi gửi trước khi tạo lịch. Bấm + để thêm link chat nếu danh sách đang trống.';
   }
-  if (!data.message) {
-    return 'Nội dung tin nhắn không được để trống.';
+  if (!data.scheduleDate) {
+    return 'Chon ngay bat dau truoc khi luu lich.';
+  }
+  if (data.scheduleMode === 'single') {
+    if (!isValidTimeValue(data.scheduleItem.time)) {
+      return 'Gio gui khong hop le. Dung dinh dang HH:MM.';
+    }
+    if (!data.scheduleItem.message) {
+      return 'Noi dung tin nhan khong duoc de trong.';
+    }
+  } else {
+    if (data.scheduleItems.length < 2) {
+      return 'Multiple mode can toi thieu 2 item.';
+    }
+    const invalidItem = data.scheduleItems.find((item) => !isValidTimeValue(item.time) || !item.message);
+    if (invalidItem) {
+      return 'Moi item phai co gio va noi dung tin nhan.';
+    }
   }
   if (!data.sendNow) {
     if (Number.isNaN(data.scheduledAt) || data.scheduledAt <= Date.now()) {
@@ -438,6 +807,90 @@ function validateForm(data) {
     }
   }
   return '';
+}
+
+function hasDuplicateScheduleItemTimes(items) {
+  return items.some((item, index) => (
+    items.findIndex((other) => other.time === item.time) !== index
+  ));
+}
+
+function createHistoryScheduleItemsBlock(schedule) {
+  const items = normalizeScheduleItems(schedule);
+  const isMultiple = isMultipleSchedule(schedule);
+
+  const block = document.createElement('div');
+  block.className = 'history-items-block';
+
+  const header = document.createElement('div');
+  header.className = 'history-items-heading';
+
+  const title = document.createElement('strong');
+  title.textContent = isMultiple ? 'Multiple Schedule' : 'Single Schedule';
+
+  const stats = document.createElement('span');
+  stats.textContent = getScheduleItemStatsText(schedule, items);
+
+  header.appendChild(title);
+  header.appendChild(stats);
+  block.appendChild(header);
+
+  const grid = document.createElement('div');
+  grid.className = 'history-item-grid';
+
+  items.forEach((scheduleItem, index) => {
+    const itemCard = document.createElement('div');
+    itemCard.className = `history-item-card history-item-card--${(index % 4) + 1}`;
+
+    const itemHeader = document.createElement('div');
+    itemHeader.className = 'history-item-card-header';
+
+    const tag = document.createElement('span');
+    tag.className = `history-schedule-tag history-schedule-tag--${(index % 4) + 1}`;
+    tag.textContent = `Schedule #${index + 1}`;
+
+    const react = document.createElement('span');
+    react.className = scheduleItem.shouldReact === false ? 'history-react history-react--off' : 'history-react history-react--on';
+    react.textContent = scheduleItem.shouldReact === false ? '❌ No React' : '✅ React';
+
+    itemHeader.appendChild(tag);
+    itemHeader.appendChild(react);
+
+    const time = document.createElement('div');
+    time.className = 'history-item-time';
+    time.textContent = scheduleItem.time || '--:--';
+
+    const message = document.createElement('div');
+    message.className = 'history-item-message';
+    message.textContent = scheduleItem.message || '(empty message)';
+
+    const status = document.createElement('div');
+    status.className = 'history-item-status';
+    status.textContent = `Status: ${getScheduleItemStatusLabel(scheduleItem)}`;
+
+    if (scheduleItem.executedAt) {
+      const executedAt = document.createElement('div');
+      executedAt.className = 'history-item-executed-at';
+      executedAt.textContent = `Sent at: ${new Date(scheduleItem.executedAt).toLocaleTimeString('vi-VN', { hour12: false })}`;
+      status.appendChild(executedAt);
+    }
+
+    if (scheduleItem.error) {
+      const error = document.createElement('div');
+      error.className = 'history-item-error';
+      error.textContent = `Error: ${scheduleItem.error}`;
+      status.appendChild(error);
+    }
+
+    itemCard.appendChild(itemHeader);
+    itemCard.appendChild(time);
+    itemCard.appendChild(message);
+    itemCard.appendChild(status);
+    grid.appendChild(itemCard);
+  });
+
+  block.appendChild(grid);
+  return block;
 }
 
 function createScheduleCard(schedule, nearest) {
@@ -473,7 +926,12 @@ function createScheduleCard(schedule, nearest) {
   statusBadge.className = `badge status-badge status-badge--${schedule.status || 'pending'}`;
   statusBadge.textContent = getStatusLabel(schedule.status);
 
+  const modeBadge = document.createElement('span');
+  modeBadge.className = isMultipleSchedule(schedule) ? 'badge mode-badge mode-badge--multiple' : 'badge mode-badge mode-badge--single';
+  modeBadge.textContent = isMultipleSchedule(schedule) ? 'Multiple Schedule' : 'Single Schedule';
+
   badges.appendChild(repeatBadge);
+  badges.appendChild(modeBadge);
   badges.appendChild(statusBadge);
   header.appendChild(headerMain);
   header.appendChild(badges);
@@ -505,12 +963,7 @@ function createScheduleCard(schedule, nearest) {
   scheduleTimeText.textContent = formatDateTime(schedule.scheduledAt);
   timeRow.appendChild(scheduleTimeText);
 
-  const messageRow = document.createElement('div');
-  messageRow.className = 'card-line';
-  messageRow.innerHTML = '<strong>Nội dung:</strong> ';
-  const messageText = document.createElement('span');
-  messageText.textContent = schedule.message;
-  messageRow.appendChild(messageText);
+  const itemsBlock = createHistoryScheduleItemsBlock(schedule);
 
   const statusRow = document.createElement('div');
   statusRow.className = 'card-line';
@@ -522,7 +975,7 @@ function createScheduleCard(schedule, nearest) {
   body.appendChild(nameRow);
   body.appendChild(urlRow);
   body.appendChild(timeRow);
-  body.appendChild(messageRow);
+  body.appendChild(itemsBlock);
   body.appendChild(statusRow);
 
   if (schedule.lastRunAt) {
@@ -649,7 +1102,9 @@ function renderSchedules(schedules) {
 
 function loadSchedules() {
   appApi.storage.local.get(['schedules'], (result) => {
-    cachedSchedules = Array.isArray(result.schedules) ? result.schedules : [];
+    cachedSchedules = Array.isArray(result.schedules)
+      ? result.schedules.map((schedule) => ({ ...schedule, scheduleItems: normalizeScheduleItems(schedule) }))
+      : [];
     renderSchedules(cachedSchedules);
   });
 }
@@ -683,9 +1138,11 @@ function startEdit(schedule) {
     groupChatUrlInput.value = schedule.groupChatUrl;
     savedChatSelect.value = '';
   }
-  messageInput.value = schedule.message;
   scheduledAtInput.disabled = false;
-  scheduledAtInput.value = formatDateTimeLocalValue(new Date(schedule.scheduledAt));
+  scheduledAtInput.value = formatDateInputValue(new Date(schedule.scheduledAt));
+  setScheduleMode(normalizeScheduleMode(schedule));
+  setSingleScheduleItem(normalizeSingleScheduleItem(schedule));
+  setScheduleItems(normalizeScheduleItems(scheduleMode === 'multiple' ? schedule : { ...schedule, scheduleItems: DEFAULT_SCHEDULE_TIMES.map((time) => makeScheduleItem(time, '', true)) }));
   repeatDailyInput.checked = schedule.repeatDaily;
   cancelEditButton.classList.remove('hidden');
   showStatus('Chỉnh sửa lịch. Nhấn Hẹn giờ gửi để cập nhật.', false);
@@ -694,6 +1151,15 @@ function startEdit(schedule) {
 function resetForm() {
   editingId = null;
   form.reset();
+  setDefaultScheduleDate();
+  setScheduleMode('single');
+  setSingleScheduleItem({ time: '09:00', message: '', shouldReact: true });
+  setScheduleItems(DEFAULT_SCHEDULE_TIMES.map((time, index) => ({
+    id: `item_${index + 1}`,
+    time,
+    message: '',
+    shouldReact: true
+  })));
   cancelEditButton.classList.add('hidden');
   applyDefaultChatLink();
   clearStatus();
@@ -712,18 +1178,28 @@ async function saveSchedule(sendNow = false) {
     id: editingId || `schedule_${Date.now()}`,
     groupChatUrl: data.groupChatUrl,
     chatName: getScheduleChatName({ groupChatUrl: data.groupChatUrl }),
-    message: data.message,
     scheduledAt: data.scheduledAt,
+    scheduleMode: data.scheduleMode,
+    currentScheduleItemId: data.scheduleItems.find((item) => item.time === formatTimeValue(new Date(data.scheduledAt)))?.id
+      || data.scheduleItems[0]?.id,
     repeatDaily: data.repeatDaily,
     sendNow: data.sendNow,
     status: 'pending',
     lastError: null,
     createdAt: cachedSchedules.find((item) => item.id === editingId)?.createdAt || Date.now()
   };
+  if (data.scheduleMode === 'multiple') {
+    schedule.scheduleItems = data.scheduleItems;
+  } else {
+    schedule.scheduleItem = data.scheduleItem;
+  }
 
   const response = await postScheduleMessage(schedule);
   if (response && response.success) {
-    showStatus(sendNow ? 'Đã tạo lịch gửi ngay.' : (editingId ? 'Đã cập nhật lịch.' : 'Đã lưu lịch gửi.'), false);
+    const duplicateWarning = data.scheduleMode === 'multiple' && hasDuplicateScheduleItemTimes(data.scheduleItems)
+      ? ' Co item trung gio, app se gui tung message rieng tai thoi diem do.'
+      : '';
+    showStatus((sendNow ? 'Đã tạo lịch gửi ngay.' : (editingId ? 'Đã cập nhật lịch.' : 'Đã lưu lịch gửi.')) + duplicateWarning, false);
     resetForm();
     loadSchedules();
     return true;
@@ -760,14 +1236,51 @@ document.addEventListener('keydown', (event) => {
   if (event.key === 'Escape' && !chatLinksModal.classList.contains('hidden')) {
     closeChatLinksModal();
   }
+  if (event.key === 'Escape' && !multipleScheduleModal.classList.contains('hidden')) {
+    closeMultipleScheduleModal();
+  }
 });
 
 saveChatLinkButton.addEventListener('click', saveCurrentChatLink);
 
-quickTimeButtons.forEach((button) => {
-  button.addEventListener('click', () => {
-    setQuickTimeToday(Number(button.dataset.hour), Number(button.dataset.minute || 0));
-  });
+openMultipleScheduleModalButton.addEventListener('click', openMultipleScheduleModal);
+closeMultipleScheduleModalButton.addEventListener('click', closeMultipleScheduleModal);
+multipleScheduleModal.addEventListener('click', (event) => {
+  if (event.target === multipleScheduleModal) closeMultipleScheduleModal();
+});
+
+addScheduleTimeButton.addEventListener('click', () => {
+  currentScheduleItems = [
+    ...currentScheduleItems,
+    makeScheduleItem('', '', true)
+  ];
+  renderScheduleItems();
+  updateMultipleScheduleSummary();
+});
+
+saveMultipleScheduleButton.addEventListener('click', () => {
+  if (currentScheduleItems.length < 2) {
+    multipleScheduleWarning.textContent = 'Multiple mode can toi thieu 2 item.';
+    multipleScheduleWarning.className = 'status error';
+    return;
+  }
+  const invalidItem = currentScheduleItems.find((item) => !isValidTimeValue(item.time) || !item.message.trim());
+  if (invalidItem) {
+    multipleScheduleWarning.textContent = 'Moi item phai co gio va noi dung tin nhan.';
+    multipleScheduleWarning.className = 'status error';
+    return;
+  }
+  multipleScheduleWarning.textContent = hasDuplicateScheduleItemTimes(currentScheduleItems)
+    ? 'Co item trung gio. App van se gui tung message rieng tai thoi diem do.'
+    : '';
+  multipleScheduleWarning.className = 'status';
+  setScheduleMode('multiple');
+  closeMultipleScheduleModal();
+});
+
+cancelMultipleScheduleButton.addEventListener('click', () => {
+  setScheduleMode('single');
+  closeMultipleScheduleModal();
 });
 
 tabButtons.forEach((button) => {
@@ -808,6 +1321,15 @@ toggleHistoryButton.addEventListener('click', () => {
 
 document.addEventListener('DOMContentLoaded', () => {
   setHistoryCollapsed(true);
+  setDefaultScheduleDate();
+  setScheduleMode('single');
+  setSingleScheduleItem({ time: '09:00', message: '', shouldReact: true });
+  setScheduleItems(DEFAULT_SCHEDULE_TIMES.map((time, index) => ({
+    id: `item_${index + 1}`,
+    time,
+    message: '',
+    shouldReact: true
+  })));
   loadSchedules();
   loadChatLinks();
   loadSettings();

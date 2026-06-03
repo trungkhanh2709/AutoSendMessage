@@ -7,6 +7,120 @@ const STORAGE_KEY = 'schedules';
 const DAY_MS = 24 * 60 * 60 * 1000;
 const MAX_TIMEOUT_MS = 2 ** 31 - 1;
 
+function formatTimeValue(timestamp) {
+  const date = new Date(timestamp);
+  const hour = String(date.getHours()).padStart(2, '0');
+  const minute = String(date.getMinutes()).padStart(2, '0');
+  return `${hour}:${minute}`;
+}
+
+function createTimestampForTime(baseTimestamp, time) {
+  const [hour, minute] = String(time || '').split(':').map(Number);
+  if (!Number.isInteger(hour) || !Number.isInteger(minute)) return NaN;
+  const date = new Date(baseTimestamp);
+  date.setHours(hour, minute, 0, 0);
+  return date.getTime();
+}
+
+function isSameLocalDate(a, b) {
+  const first = new Date(a);
+  const second = new Date(b);
+  return first.getFullYear() === second.getFullYear()
+    && first.getMonth() === second.getMonth()
+    && first.getDate() === second.getDate();
+}
+
+function normalizeItemStatus(status) {
+  return ['pending', 'completed', 'failed'].includes(status) ? status : 'pending';
+}
+
+function getAggregateScheduleStatus(items) {
+  if (items.some((item) => item.status === 'failed')) return 'partial_failed';
+  if (items.length && items.every((item) => item.status === 'completed')) return 'completed';
+  return 'pending';
+}
+
+function normalizeSchedule(schedule) {
+  const scheduleMode = schedule.scheduleMode === 'multiple' || (!schedule.scheduleMode && Array.isArray(schedule.scheduleItems) && schedule.scheduleItems.length > 1)
+    ? 'multiple'
+    : 'single';
+  const scheduleItems = scheduleMode === 'single' && schedule.scheduleItem
+    ? [schedule.scheduleItem]
+    : Array.isArray(schedule.scheduleItems) && schedule.scheduleItems.length
+    ? schedule.scheduleItems
+    : Array.isArray(schedule.scheduleTimes) && schedule.scheduleTimes.length
+      ? schedule.scheduleTimes.map((item) => ({ ...item, message: item.message || schedule.message || '' }))
+    : [{
+        id: 'item_1',
+        time: schedule.sendTime || formatTimeValue(schedule.scheduledAt || Date.now()),
+        message: schedule.message || '',
+        shouldReact: true
+      }];
+
+  const normalizedItems = scheduleItems.map((item, index) => ({
+    id: item.id || `item_${index + 1}`,
+    time: item.time || formatTimeValue(schedule.scheduledAt || Date.now()),
+    message: item.message || '',
+    shouldReact: item.shouldReact !== false,
+    status: normalizeItemStatus(item.status),
+    executedAt: item.executedAt || null,
+    error: item.error || null
+  })).sort((a, b) => a.time.localeCompare(b.time));
+
+  return {
+    ...schedule,
+    scheduleMode,
+    scheduleItem: scheduleMode === 'single' ? normalizedItems[0] : undefined,
+    scheduleItems: normalizedItems,
+    currentScheduleItemId: schedule.currentScheduleItemId || schedule.currentScheduleTimeId || normalizedItems.find((item) => (
+      item.time === formatTimeValue(schedule.scheduledAt || Date.now())
+    ))?.id || normalizedItems[0]?.id
+  };
+}
+
+function getActiveScheduleItem(schedule) {
+  const normalized = normalizeSchedule(schedule);
+  return normalized.scheduleItems.find((item) => item.id === normalized.currentScheduleItemId)
+    || normalized.scheduleItems.find((item) => item.time === formatTimeValue(normalized.scheduledAt))
+    || normalized.scheduleItems[0];
+}
+
+function getDueScheduleItems(schedule) {
+  const normalized = normalizeSchedule(schedule);
+  const dueItems = normalized.scheduleItems.filter((item) => (
+    createTimestampForTime(normalized.scheduledAt, item.time) === normalized.scheduledAt
+  ));
+  return dueItems.length ? dueItems : [getActiveScheduleItem(normalized)].filter(Boolean);
+}
+
+function getNextScheduledRun(schedule, fromTimestamp) {
+  const normalized = normalizeSchedule(schedule);
+  const sortedItems = normalized.scheduleItems;
+  const nextSameDay = sortedItems
+    .map((item) => ({ item, scheduledAt: createTimestampForTime(fromTimestamp, item.time) }))
+    .find((entry) => entry.scheduledAt > fromTimestamp);
+
+  if (nextSameDay) return nextSameDay;
+  if (!normalized.repeatDaily) return null;
+
+  const nextDay = fromTimestamp + DAY_MS;
+  const firstItem = sortedItems[0];
+  return {
+    item: firstItem,
+    scheduledAt: createTimestampForTime(nextDay, firstItem.time)
+  };
+}
+
+function serializeSchedule(schedule) {
+  const normalized = normalizeSchedule(schedule);
+  if (normalized.scheduleMode === 'single') {
+    const { scheduleItems, ...rest } = normalized;
+    return rest;
+  }
+  const { scheduleItem, ...rest } = normalized;
+  return rest;
+}
+
 function createSchedulerService({ userDataPath, notifyRenderer }) {
   const storagePath = path.join(userDataPath, STORAGE_FILE);
   const chromeProfilePath = path.join(userDataPath, 'chrome-profile');
@@ -70,12 +184,12 @@ function createSchedulerService({ userDataPath, notifyRenderer }) {
 
   async function getSchedules() {
     const storage = await ensureStorage();
-    return Array.isArray(storage[STORAGE_KEY]) ? storage[STORAGE_KEY] : [];
+    return Array.isArray(storage[STORAGE_KEY]) ? storage[STORAGE_KEY].map(normalizeSchedule) : [];
   }
 
   async function saveSchedules(schedules) {
     const storage = await ensureStorage();
-    storage[STORAGE_KEY] = schedules;
+    storage[STORAGE_KEY] = schedules.map(serializeSchedule);
     await writeStorage();
   }
 
@@ -88,6 +202,30 @@ function createSchedulerService({ userDataPath, notifyRenderer }) {
     return updated.find((schedule) => schedule.id === scheduleId);
   }
 
+  async function updateScheduleItemStatus(scheduleId, itemId, patch) {
+    const schedules = await getSchedules();
+    let updatedSchedule = null;
+    const updated = schedules.map((schedule) => {
+      if (schedule.id !== scheduleId) return schedule;
+      const normalized = normalizeSchedule(schedule);
+      const scheduleItems = normalized.scheduleItems.map((item) => (
+        item.id === itemId ? { ...item, ...patch } : item
+      ));
+      const status = getAggregateScheduleStatus(scheduleItems);
+      updatedSchedule = {
+        ...normalized,
+        scheduleItem: normalized.scheduleMode === 'single' ? scheduleItems[0] : undefined,
+        scheduleItems,
+        status,
+        lastError: status === 'partial_failed' ? scheduleItems.find((item) => item.status === 'failed')?.error || null : null,
+        lastRunAt: Date.now()
+      };
+      return updatedSchedule;
+    });
+    await saveSchedules(updated);
+    return updatedSchedule;
+  }
+
   function clearTimer(scheduleId) {
     const timer = timers.get(scheduleId);
     if (timer) {
@@ -97,8 +235,9 @@ function createSchedulerService({ userDataPath, notifyRenderer }) {
   }
 
   function createTimer(schedule) {
-    clearTimer(schedule.id);
     if (!schedule || !schedule.id || schedule.status === 'completed') return;
+    schedule = normalizeSchedule(schedule);
+    clearTimer(schedule.id);
 
     const delay = schedule.scheduledAt - Date.now();
     if (delay <= 0) {
@@ -126,15 +265,35 @@ function createSchedulerService({ userDataPath, notifyRenderer }) {
     let changed = false;
     const updated = schedules.map((schedule) => {
       if (schedule.status === 'completed') return schedule;
-      if (!schedule.repeatDaily || schedule.scheduledAt > now) return schedule;
+      if (schedule.scheduledAt > now) return schedule;
 
-      let nextAt = schedule.scheduledAt;
-      while (nextAt <= now) nextAt += DAY_MS;
+      if (!schedule.repeatDaily) return schedule;
+
+      let nextRun = getNextScheduledRun(schedule, schedule.scheduledAt);
+      while (nextRun && nextRun.scheduledAt <= now) {
+        nextRun = getNextScheduledRun(
+          { ...schedule, scheduledAt: nextRun.scheduledAt, currentScheduleItemId: nextRun.item.id },
+          nextRun.scheduledAt
+        );
+      }
+      if (!nextRun) return schedule;
+      const isNextDay = !isSameLocalDate(schedule.scheduledAt, nextRun.scheduledAt);
+      const scheduleItems = isNextDay
+        ? schedule.scheduleItems.map((item) => ({
+            ...item,
+            status: 'pending',
+            executedAt: null,
+            error: null
+          }))
+        : schedule.scheduleItems;
       changed = true;
       return {
         ...schedule,
-        scheduledAt: nextAt,
-        status: 'pending',
+        scheduleItem: schedule.scheduleMode === 'single' ? scheduleItems[0] : undefined,
+        scheduleItems,
+        scheduledAt: nextRun.scheduledAt,
+        currentScheduleItemId: nextRun.item.id,
+        status: getAggregateScheduleStatus(scheduleItems),
         lastError: null
       };
     });
@@ -148,17 +307,38 @@ function createSchedulerService({ userDataPath, notifyRenderer }) {
     });
   }
 
-  async function rescheduleDailyIfNeeded(schedule) {
-    if (!schedule.repeatDaily) return;
+  async function rescheduleNextRunIfNeeded(schedule) {
+    if (schedule.sendNow && !schedule.repeatDaily) return false;
+    const nextRun = getNextScheduledRun(schedule, schedule.scheduledAt);
+    if (!nextRun) return false;
+    const normalized = normalizeSchedule(schedule);
+    const isNextDay = !isSameLocalDate(schedule.scheduledAt, nextRun.scheduledAt);
+    const scheduleItems = isNextDay
+      ? normalized.scheduleItems.map((item) => ({
+          ...item,
+          status: 'pending',
+          executedAt: null,
+          error: null
+        }))
+      : normalized.scheduleItems;
 
-    const nextAt = schedule.scheduledAt + DAY_MS;
     await updateScheduleStatus(schedule.id, {
-      scheduledAt: nextAt,
-      status: 'pending',
+      scheduledAt: nextRun.scheduledAt,
+      currentScheduleItemId: nextRun.item.id,
+      scheduleItem: normalized.scheduleMode === 'single' ? scheduleItems[0] : undefined,
+      scheduleItems,
+      status: getAggregateScheduleStatus(scheduleItems),
       lastError: null,
       lastRunAt: Date.now()
     });
-    createTimer({ ...schedule, scheduledAt: nextAt, status: 'pending' });
+    createTimer({
+      ...schedule,
+      scheduledAt: nextRun.scheduledAt,
+      currentScheduleItemId: nextRun.item.id,
+      scheduleItems,
+      status: getAggregateScheduleStatus(scheduleItems)
+    });
+    return true;
   }
 
   async function executeSchedule(scheduleId) {
@@ -171,42 +351,63 @@ function createSchedulerService({ userDataPath, notifyRenderer }) {
     try {
       const storage = await ensureStorage();
       const settings = storage.settings || {};
-      const result = await sendMessengerMessage({
-        url: schedule.groupChatUrl,
-        message: schedule.message,
-        profileDir: chromeProfilePath,
-        autoReactEnabled: settings.autoReactEnabled !== false
-      });
+      const dueItems = getDueScheduleItems(schedule);
+      let chatName = schedule.chatName || null;
 
-      if (!result || result.status !== 'sent') {
-        throw new Error(result?.reason || 'Message was not sent');
+      for (const item of dueItems) {
+        try {
+          const result = await sendMessengerMessage({
+            url: schedule.groupChatUrl,
+            message: item.message,
+            profileDir: chromeProfilePath,
+            autoReactEnabled: settings.autoReactEnabled !== false && item.shouldReact !== false
+          });
+
+          if (!result || result.status !== 'sent') {
+            throw new Error(result?.reason || 'Message was not sent');
+          }
+          await updateScheduleItemStatus(schedule.id, item.id, {
+            status: 'completed',
+            executedAt: new Date().toISOString(),
+            error: null
+          });
+          chatName = result.chatName || chatName;
+        } catch (error) {
+          await updateScheduleItemStatus(schedule.id, item.id, {
+            status: 'failed',
+            error: error.message || 'Unknown failure'
+          });
+          throw error;
+        }
       }
 
       await updateScheduleStatus(schedule.id, {
-        status: 'sent',
-        chatName: result.chatName || schedule.chatName || null,
+        status: getAggregateScheduleStatus((await getSchedules()).find((item) => item.id === schedule.id)?.scheduleItems || []),
+        chatName,
         lastError: null,
         lastRunAt: Date.now()
       });
 
-      if (schedule.repeatDaily) {
-        await rescheduleDailyIfNeeded(schedule);
-      } else {
+      const latestSchedule = (await getSchedules()).find((item) => item.id === schedule.id) || schedule;
+      const didReschedule = await rescheduleNextRunIfNeeded(latestSchedule);
+      if (!didReschedule) {
         await updateScheduleStatus(schedule.id, {
           status: 'completed',
           completedAt: Date.now()
         });
       }
     } catch (error) {
+      const latestSchedule = (await getSchedules()).find((item) => item.id === schedule.id);
+      const latestItems = latestSchedule?.scheduleItems || [];
+      const aggregateStatus = getAggregateScheduleStatus(latestItems);
       await updateScheduleStatus(schedule.id, {
-        status: 'failed',
+        status: aggregateStatus === 'pending' ? 'failed' : aggregateStatus,
         lastError: error.message || 'Unknown failure',
         lastRunAt: Date.now()
       });
 
-      if (schedule.repeatDaily) {
-        await rescheduleDailyIfNeeded(schedule);
-      }
+      const latestForReschedule = (await getSchedules()).find((item) => item.id === schedule.id) || schedule;
+      await rescheduleNextRunIfNeeded(latestForReschedule);
     }
   }
 
@@ -215,6 +416,7 @@ function createSchedulerService({ userDataPath, notifyRenderer }) {
   }
 
   async function saveSchedule(schedule) {
+    schedule = normalizeSchedule(schedule);
     const schedules = await getSchedules();
     const exists = schedules.some((item) => item.id === schedule.id);
     const nextSchedules = exists

@@ -39,30 +39,24 @@
         </section>
 
         <section class="form-section">
-          <div class="field-heading">
+          <div class="field-heading field-heading--action">
             <span class="step-pill">2</span>
-            <div>
-              <label for="message">Nội dung tin nhắn</label>
-              <p>Nhập nội dung cần gửi vào cuộc trò chuyện đã chọn.</p>
+            <div class="field-heading-text">
+              <label for="scheduledAt">Schedule Message</label>
+              <p>Gửi một tin nhắn hoặc bấm + để cấu hình nhiều tin nhắn trong ngày.</p>
             </div>
+            <button id="openMultipleScheduleModal" type="button" class="multiple-mode-button" aria-label="Create multiple scheduled messages" title="Create multiple scheduled messages">+ Multiple Messages</button>
           </div>
-          <textarea id="message" rows="4" placeholder="Nhập nội dung tin nhắn..." required></textarea>
-        </section>
-
-        <section class="form-section">
-          <div class="field-heading">
-            <span class="step-pill">3</span>
-            <div>
-              <label for="scheduledAt">Thời gian gửi</label>
-              <p>Chọn thời gian thủ công hoặc dùng nút nhanh hôm nay.</p>
-            </div>
+          <input id="scheduledAt" type="date" required />
+          <div class="single-schedule-row">
+            <input id="singleScheduleTime" type="time" />
           </div>
-          <input id="scheduledAt" type="datetime-local" required />
-          <div class="quick-time-buttons" aria-label="Hẹn giờ nhanh hôm nay">
-            <button type="button" class="secondary quick-time" data-hour="8" data-minute="59">8:59 sáng</button>
-            <button type="button" class="secondary quick-time" data-hour="13" data-minute="59">1:59 chiều</button>
-            <button type="button" class="secondary quick-time" data-hour="20" data-minute="59">8:59 tối</button>
-          </div>
+          <textarea id="singleScheduleMessage" rows="4" placeholder="Nhập nội dung tin nhắn..."></textarea>
+          <label class="row option-row schedule-time-react">
+            <input id="singleShouldReact" type="checkbox" checked />
+            <span>Like/react messages before sending</span>
+          </label>
+          <div id="multipleScheduleSummary" class="multiple-schedule-summary hidden"></div>
         </section>
 
         <label class="row option-row">
@@ -142,6 +136,27 @@
             <span id="savedChatCount">0</span>
           </div>
           <div id="savedChatList" class="saved-chat-list"></div>
+        </div>
+      </div>
+    </div>
+
+    <div id="multipleScheduleModal" class="modal-overlay hidden" role="dialog" aria-modal="true" aria-labelledby="multipleScheduleModalTitle">
+      <div class="modal-panel multiple-schedule-panel">
+        <div class="modal-header">
+          <div>
+            <h2 id="multipleScheduleModalTitle">Multiple schedule mode</h2>
+            <p>Mỗi item là một tin nhắn riêng trong ngày.</p>
+          </div>
+          <button id="closeMultipleScheduleModal" type="button" class="icon-button modal-close" aria-label="Đóng">×</button>
+        </div>
+
+        <div id="scheduleItemsList" class="schedule-times-list"></div>
+        <button id="addScheduleTime" type="button" class="secondary add-time-button">+ Add Another Message</button>
+        <div id="multipleScheduleWarning" class="status"></div>
+
+        <div class="modal-actions">
+          <button id="saveMultipleSchedule" type="button">Use multiple schedule</button>
+          <button id="cancelMultipleSchedule" type="button" class="secondary">Use single schedule</button>
         </div>
       </div>
     </div>

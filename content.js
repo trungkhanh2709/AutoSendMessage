@@ -787,7 +787,7 @@ async function autoReactLikeAroundSentMessage(scheduleId, message, scheduledSent
   return result;
 }
 
-async function sendMessage(scheduleId, message) {
+async function sendMessage(scheduleId, message, autoReactEnabled = true) {
   closeBlockingDialog();
   await waitForDialogToClose(5000);
 
@@ -815,7 +815,7 @@ async function sendMessage(scheduleId, message) {
   const scheduledSentAt = Date.now();
 
   await sleep(1200);
-  if (await getAutoReactEnabled()) {
+  if (autoReactEnabled !== false && await getAutoReactEnabled()) {
     autoReactLikeAroundSentMessage(scheduleId, message, scheduledSentAt);
   }
 
@@ -824,7 +824,7 @@ async function sendMessage(scheduleId, message) {
 
 chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
   if (!message || message.type !== 'AUTO_SEND_MESSAGE') return false;
-  sendMessage(message.scheduleId, message.message).then((result) => {
+  sendMessage(message.scheduleId, message.message, message.autoReactEnabled).then((result) => {
     sendResponse(result);
   });
   return true;
