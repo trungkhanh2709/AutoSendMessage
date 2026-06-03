@@ -1,4 +1,5 @@
 const { app, BrowserWindow, Menu, Tray, ipcMain, nativeImage } = require('electron');
+const { execFile } = require('child_process');
 const path = require('path');
 const { createSchedulerService } = require('./schedulerService');
 
@@ -79,6 +80,29 @@ function createWindow() {
   });
 }
 
+function requestSystemShutdown() {
+  return new Promise((resolve) => {
+    const commands = {
+      win32: ['shutdown.exe', ['/s', '/t', '0']],
+      darwin: ['osascript', ['-e', 'tell application "System Events" to shut down']],
+      linux: ['shutdown', ['now']]
+    };
+    const command = commands[process.platform];
+    if (!command) {
+      resolve({ success: false, reason: `Unsupported platform: ${process.platform}` });
+      return;
+    }
+
+    execFile(command[0], command[1], (error) => {
+      if (error) {
+        resolve({ success: false, reason: error.message || 'Unable to request system shutdown' });
+        return;
+      }
+      resolve({ success: true });
+    });
+  });
+}
+
 app.whenReady().then(async () => {
   schedulerService = createSchedulerService({
     userDataPath: app.getPath('userData'),
@@ -131,4 +155,8 @@ ipcMain.handle('runtime:message', async (_event, message) => {
       reason: error.message || 'Unknown runtime error'
     };
   }
+});
+
+ipcMain.handle('system:shutdown', async () => {
+  return requestSystemShutdown();
 });

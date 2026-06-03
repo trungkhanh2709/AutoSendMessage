@@ -52,9 +52,13 @@
             <input id="singleScheduleTime" type="time" />
           </div>
           <textarea id="singleScheduleMessage" rows="4" placeholder="Nhập nội dung tin nhắn..."></textarea>
-          <label class="row option-row schedule-time-react">
+          <label class="row option-row schedule-time-react hidden">
             <input id="singleShouldReact" type="checkbox" checked />
             <span>Like/react messages before sending</span>
+          </label>
+          <label id="singleAutoShutdownOption" class="row option-row">
+            <input id="autoShutdownEnabled" type="checkbox" />
+            <span>Auto tắt nguồn máy sau khi hoàn tất</span>
           </label>
           <div id="multipleScheduleSummary" class="multiple-schedule-summary hidden"></div>
         </section>
@@ -157,6 +161,22 @@
         <div class="modal-actions">
           <button id="saveMultipleSchedule" type="button">Use multiple schedule</button>
           <button id="cancelMultipleSchedule" type="button" class="secondary">Use single schedule</button>
+        </div>
+      </div>
+    </div>
+
+    <div id="autoShutdownModal" class="modal-overlay hidden" role="dialog" aria-modal="true" aria-labelledby="autoShutdownModalTitle">
+      <div class="modal-panel auto-shutdown-panel">
+        <div class="modal-header">
+          <div>
+            <h2 id="autoShutdownModalTitle">Tắt nguồn máy?</h2>
+            <p>Tin nhắn đã gửi xong. Bạn có muốn giữ máy bật không?</p>
+          </div>
+        </div>
+        <p id="autoShutdownCountdown" class="auto-shutdown-countdown">Máy sẽ tự động tắt sau 30 giây nếu bạn không chọn giữ máy bật.</p>
+        <div class="modal-actions">
+          <button id="keepMachineOn" type="button" class="secondary">Giữ máy bật</button>
+          <button id="shutdownNow" type="button" class="danger">Tắt ngay</button>
         </div>
       </div>
     </div>

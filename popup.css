@@ -20,6 +20,7 @@ body {
   flex-direction: column;
   gap: 8px;
   width: min(100%, 620px);
+  min-width: 0;
   margin: 0 auto;
 }
 
@@ -213,6 +214,11 @@ textarea {
 .actions {
   align-items: center;
   flex-wrap: wrap;
+}
+
+#saveButton {
+  order: 10;
+  margin-left: auto;
 }
 
 button {
@@ -421,6 +427,20 @@ button.secondary:hover {
   flex-wrap: wrap;
   gap: 7px;
   justify-content: flex-end;
+}
+
+.auto-shutdown-panel {
+  align-self: center;
+}
+
+.auto-shutdown-countdown {
+  padding: 10px;
+  border: 1px solid #fde68a;
+  border-radius: 8px;
+  background: #fffbeb;
+  color: #92400e;
+  font-weight: 750;
+  line-height: 1.35;
 }
 
 .quick-time {
@@ -726,6 +746,7 @@ button.hidden {
 .history-content {
   display: grid;
   gap: 8px;
+  min-width: 0;
 }
 
 .history-tools {
@@ -748,11 +769,13 @@ button.hidden {
 .schedule-list {
   display: grid;
   gap: 8px;
+  min-width: 0;
   color: #64748b;
   font-size: 0.92rem;
 }
 
 .history-group {
+  min-width: 0;
   overflow: hidden;
   border: 1px solid #dbe3ef;
   border-radius: 8px;
@@ -763,6 +786,7 @@ button.hidden {
   display: flex;
   align-items: center;
   justify-content: space-between;
+  min-width: 0;
   gap: 10px;
   padding: 9px 10px;
   background: #f8fafc;
@@ -797,13 +821,16 @@ button.hidden {
   color: #64748b;
   font-size: 0.74rem;
   font-weight: 800;
+  overflow-wrap: anywhere;
 }
 
 .history-group-list {
   display: grid;
   gap: 7px;
+  min-width: 0;
   max-height: 460px;
-  overflow: auto;
+  overflow-y: auto;
+  overflow-x: hidden;
   padding: 8px;
   border-top: 1px solid #e2e8f0;
   background: #f8fafc;
@@ -821,6 +848,7 @@ button.hidden {
 .schedule-card {
   display: grid;
   gap: 7px;
+  min-width: 0;
   padding: 9px;
   border: 1px solid #dbe3ef;
   border-radius: 8px;
@@ -835,8 +863,10 @@ button.hidden {
 
 .card-header {
   display: flex;
+  flex-wrap: wrap;
   justify-content: space-between;
   gap: 10px;
+  min-width: 0;
 }
 
 .card-date {
@@ -857,15 +887,16 @@ button.hidden {
 
 .card-badges {
   display: flex;
-  flex: 0 0 auto;
   flex-wrap: wrap;
   justify-content: flex-end;
   gap: 6px;
+  min-width: 0;
 }
 
 .badge {
   display: inline-flex;
   align-items: center;
+  max-width: 100%;
   min-height: 24px;
   padding: 4px 8px;
   border-radius: 999px;
@@ -873,6 +904,7 @@ button.hidden {
   color: #435269;
   font-size: 0.74rem;
   font-weight: 800;
+  overflow-wrap: anywhere;
 }
 
 .status-badge--pending,
@@ -933,6 +965,7 @@ button.hidden {
 .history-items-block {
   display: grid;
   gap: 8px;
+  min-width: 0;
   padding: 8px;
   border: 1px solid #e2e8f0;
   border-radius: 8px;
@@ -943,7 +976,9 @@ button.hidden {
   display: flex;
   align-items: center;
   justify-content: space-between;
+  flex-wrap: wrap;
   gap: 8px;
+  min-width: 0;
 }
 
 .history-items-heading strong {
@@ -955,13 +990,18 @@ button.hidden {
   color: #0f766e;
   font-size: 0.76rem;
   font-weight: 900;
-  white-space: nowrap;
+  overflow-wrap: anywhere;
 }
 
 .history-item-grid {
   display: grid;
   grid-template-columns: repeat(auto-fit, minmax(150px, 1fr));
   gap: 8px;
+  min-width: 0;
+}
+
+.history-item-grid--stacked {
+  grid-template-columns: 1fr;
 }
 
 .history-item-card {
@@ -994,19 +1034,21 @@ button.hidden {
 .history-item-card-header {
   display: flex;
   align-items: flex-start;
-  justify-content: space-between;
+  flex-wrap: wrap;
   gap: 6px;
+  min-width: 0;
 }
 
 .history-schedule-tag {
   display: inline-flex;
   align-items: center;
+  max-width: 100%;
   min-height: 22px;
   padding: 3px 7px;
   border-radius: 999px;
   font-size: 0.72rem;
   font-weight: 900;
-  white-space: nowrap;
+  overflow-wrap: anywhere;
 }
 
 .history-schedule-tag--1 {
@@ -1032,7 +1074,7 @@ button.hidden {
 .history-react {
   font-size: 0.72rem;
   font-weight: 900;
-  white-space: nowrap;
+  overflow-wrap: anywhere;
 }
 
 .history-react--on {

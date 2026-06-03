@@ -44,6 +44,11 @@ const chromeCompat = {
         if (callback) callback({ success: false, reason: error.message });
       });
     }
+  },
+  system: {
+    requestShutdown() {
+      return ipcRenderer.invoke('system:shutdown');
+    }
   }
 };
 

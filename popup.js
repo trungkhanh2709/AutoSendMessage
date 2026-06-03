@@ -24,6 +24,9 @@ const historyContent = document.getElementById('historyContent');
 const singleScheduleTimeInput = document.getElementById('singleScheduleTime');
 const singleScheduleMessageInput = document.getElementById('singleScheduleMessage');
 const singleShouldReactInput = document.getElementById('singleShouldReact');
+const singleShouldReactOption = singleShouldReactInput.closest('.option-row');
+const singleAutoShutdownOption = document.getElementById('singleAutoShutdownOption');
+const autoShutdownEnabledInput = document.getElementById('autoShutdownEnabled');
 const openMultipleScheduleModalButton = document.getElementById('openMultipleScheduleModal');
 const closeMultipleScheduleModalButton = document.getElementById('closeMultipleScheduleModal');
 const multipleScheduleModal = document.getElementById('multipleScheduleModal');
@@ -38,6 +41,10 @@ const tabPanels = document.querySelectorAll('.tab-panel');
 const autoReactEnabledInput = document.getElementById('autoReactEnabled');
 const settingsStatus = document.getElementById('settingsStatus');
 const openProfileButton = document.getElementById('openProfile');
+const autoShutdownModal = document.getElementById('autoShutdownModal');
+const autoShutdownCountdown = document.getElementById('autoShutdownCountdown');
+const keepMachineOnButton = document.getElementById('keepMachineOn');
+const shutdownNowButton = document.getElementById('shutdownNow');
 const appApi = window.messengerScheduler || window.chrome;
 
 let editingId = null;
@@ -46,9 +53,17 @@ let cachedChatLinks = [];
 let isHistoryCollapsed = true;
 let scheduleMode = 'single';
 let currentScheduleItems = [];
+let isAutoReactGloballyEnabled = true;
+const autoShutdownHandledScheduleIds = new Set();
+const autoShutdownHandledItemIds = new Set();
+let autoShutdownDelayTimer = null;
+let autoShutdownCountdownTimer = null;
+let autoShutdownSecondsLeft = 30;
 
-const DEFAULT_SCHEDULE_TIMES = ['09:00', '14:00'];
+const DEFAULT_SCHEDULE_TIMES = ['02:00', '09:00'];
 const QUICK_SCHEDULE_TIMES = ['09:00', '14:00', '21:00'];
+const AUTO_REACT_SHUTDOWN_DELAY_MS = 5 * 60 * 1000;
+const AUTO_SHUTDOWN_COUNTDOWN_SECONDS = 30;
 
 function formatDateTime(timestamp) {
   const date = new Date(timestamp);
@@ -242,12 +257,117 @@ function clearStatus() {
   statusMessage.className = 'status';
 }
 
-function makeScheduleItem(time = '', message = '', shouldReact = true) {
+function syncAutoShutdownCheckboxes(sourceInput) {
+  const checked = Boolean(sourceInput?.checked);
+  autoShutdownEnabledInput.checked = checked;
+}
+
+function clearAutoShutdownTimers() {
+  if (autoShutdownDelayTimer) {
+    clearTimeout(autoShutdownDelayTimer);
+    autoShutdownDelayTimer = null;
+  }
+  if (autoShutdownCountdownTimer) {
+    clearInterval(autoShutdownCountdownTimer);
+    autoShutdownCountdownTimer = null;
+  }
+}
+
+function closeAutoShutdownModal() {
+  autoShutdownModal.classList.add('hidden');
+  clearAutoShutdownTimers();
+}
+
+function updateAutoShutdownCountdown() {
+  autoShutdownCountdown.textContent = `Máy sẽ tự động tắt sau ${autoShutdownSecondsLeft} giây nếu bạn không chọn giữ máy bật.`;
+  console.log('[AutoShutdown] countdown', autoShutdownSecondsLeft);
+}
+
+function requestSystemShutdown() {
+  if (appApi?.system?.requestShutdown) {
+    return appApi.system.requestShutdown();
+  }
+
+  return Promise.resolve({ success: false, reason: 'System shutdown API is not available.' });
+}
+
+function shutdownFromAutoShutdown(reasonLog) {
+  console.log(reasonLog);
+  closeAutoShutdownModal();
+  requestSystemShutdown().then((response) => {
+    if (response && response.success === false) {
+      showStatus(`Không thể tắt nguồn máy: ${response.reason || 'lỗi không xác định'}`, true);
+    }
+  });
+}
+
+function showAutoShutdownConfirmationModal() {
+  console.log('[AutoShutdown] showing confirmation modal');
+  clearAutoShutdownTimers();
+  autoShutdownSecondsLeft = AUTO_SHUTDOWN_COUNTDOWN_SECONDS;
+  updateAutoShutdownCountdown();
+  autoShutdownModal.classList.remove('hidden');
+
+  autoShutdownCountdownTimer = setInterval(() => {
+    autoShutdownSecondsLeft -= 1;
+    updateAutoShutdownCountdown();
+
+    if (autoShutdownSecondsLeft <= 0) {
+      shutdownFromAutoShutdown('[AutoShutdown] timeout reached, shutting down');
+    }
+  }, 1000);
+}
+
+function scheduleAutoShutdownConfirmation(target) {
+  const autoShutdownEnabled = target?.autoShutdownEnabled === true;
+  const autoReactEnabled = target?.autoReactEnabled === true;
+  console.log('[AutoShutdown] enabled', autoShutdownEnabled);
+  console.log('[AutoShutdown] autoReactEnabled', autoReactEnabled);
+  if (!autoShutdownEnabled) return;
+
+  console.log('[AutoShutdown] message send completed');
+  if (autoReactEnabled) {
+    console.log('[AutoShutdown] waiting 5 minutes for auto react');
+    clearAutoShutdownTimers();
+    autoShutdownDelayTimer = setTimeout(showAutoShutdownConfirmationModal, AUTO_REACT_SHUTDOWN_DELAY_MS);
+    return;
+  }
+
+  showAutoShutdownConfirmationModal();
+}
+
+function handleAutoShutdownCompletedSchedules(schedules) {
+  schedules.forEach((schedule) => {
+    const items = normalizeScheduleItems(schedule);
+    if (isMultipleSchedule(schedule)) {
+      items.forEach((item) => {
+        const itemKey = `${schedule.id}:${item.id}`;
+        if (item.status !== 'completed') return;
+        if (!schedule.lastRunAt || !item.executedAt || Date.parse(item.executedAt) > schedule.lastRunAt) return;
+        if (autoShutdownHandledItemIds.has(itemKey)) return;
+        autoShutdownHandledItemIds.add(itemKey);
+        scheduleAutoShutdownConfirmation(item);
+      });
+      return;
+    }
+
+    if (schedule.status !== 'completed') return;
+    if (autoShutdownHandledScheduleIds.has(schedule.id)) return;
+    autoShutdownHandledScheduleIds.add(schedule.id);
+    scheduleAutoShutdownConfirmation({
+      autoShutdownEnabled: schedule.autoShutdownEnabled === true || items[0]?.autoShutdownEnabled === true,
+      autoReactEnabled: schedule.autoReactEnabled === true || items[0]?.autoReactEnabled === true
+    });
+  });
+}
+
+function makeScheduleItem(time = '', message = '', shouldReact = true, autoShutdownEnabled = false) {
   return {
     id: `item_${Date.now()}_${Math.random().toString(16).slice(2)}`,
     time,
     message,
-    shouldReact
+    shouldReact,
+    autoShutdownEnabled
   };
 }
 
@@ -262,7 +382,8 @@ function normalizeScheduleItems(schedule) {
         id: 'item_1',
         time: schedule?.sendTime || (schedule?.scheduledAt ? formatTimeValue(new Date(schedule.scheduledAt)) : '09:00'),
         message: schedule?.message || '',
-        shouldReact: true
+        shouldReact: true,
+        autoShutdownEnabled: schedule?.autoShutdownEnabled === true
       }];
 
   return source.map((item, index) => ({
@@ -270,6 +391,8 @@ function normalizeScheduleItems(schedule) {
     time: item.time || '',
     message: item.message || '',
     shouldReact: item.shouldReact !== false,
+    autoShutdownEnabled: item.autoShutdownEnabled === true,
+    autoReactEnabled: item.autoReactEnabled === true,
     status: item.status || 'pending',
     executedAt: item.executedAt || null,
     error: item.error || null
@@ -288,7 +411,8 @@ function normalizeSingleScheduleItem(schedule) {
     id: firstItem.id || 'item_1',
     time: firstItem.time || '',
     message: firstItem.message || '',
-    shouldReact: firstItem.shouldReact !== false
+    shouldReact: firstItem.shouldReact !== false,
+    autoShutdownEnabled: firstItem.autoShutdownEnabled === true
   };
 }
 
@@ -302,8 +426,17 @@ function setScheduleItems(items) {
     id: item.id || `item_${index + 1}`,
     time: item.time || '',
     message: item.message || '',
-    shouldReact: item.shouldReact !== false
+    shouldReact: item.shouldReact !== false,
+    autoShutdownEnabled: item.autoShutdownEnabled === true
   }));
+  renderScheduleItems();
+  updateMultipleScheduleSummary();
+}
+
+function applyAutoReactAvailability() {
+  if (singleShouldReactOption) {
+    singleShouldReactOption.classList.toggle('hidden', !isAutoReactGloballyEnabled);
+  }
   renderScheduleItems();
   updateMultipleScheduleSummary();
 }
@@ -384,6 +517,7 @@ function renderScheduleItems() {
 
     const reactOption = document.createElement('label');
     reactOption.className = 'row option-row schedule-time-react';
+    reactOption.classList.toggle('hidden', !isAutoReactGloballyEnabled);
     const reactInput = document.createElement('input');
     reactInput.type = 'checkbox';
     reactInput.checked = item.shouldReact !== false;
@@ -396,11 +530,26 @@ function renderScheduleItems() {
     reactOption.appendChild(reactInput);
     reactOption.appendChild(reactText);
 
+    const shutdownOption = document.createElement('label');
+    shutdownOption.className = 'row option-row schedule-time-react';
+    const shutdownInput = document.createElement('input');
+    shutdownInput.type = 'checkbox';
+    shutdownInput.checked = item.autoShutdownEnabled === true;
+    shutdownInput.addEventListener('change', () => {
+      item.autoShutdownEnabled = shutdownInput.checked;
+      updateMultipleScheduleSummary();
+    });
+    const shutdownText = document.createElement('span');
+    shutdownText.textContent = 'Auto tắt nguồn máy sau khi hoàn tất';
+    shutdownOption.appendChild(shutdownInput);
+    shutdownOption.appendChild(shutdownText);
+
     row.appendChild(header);
     row.appendChild(timeField);
     row.appendChild(quickButtons);
     row.appendChild(messageField);
     row.appendChild(reactOption);
+    row.appendChild(shutdownOption);
     scheduleItemsList.appendChild(row);
   });
 }
@@ -408,6 +557,7 @@ function renderScheduleItems() {
 function setScheduleMode(mode) {
   scheduleMode = mode === 'multiple' ? 'multiple' : 'single';
   multipleScheduleSummary.classList.toggle('hidden', scheduleMode !== 'multiple');
+  singleAutoShutdownOption.classList.toggle('hidden', scheduleMode === 'multiple');
   updateMultipleModeButton();
   updateMultipleScheduleSummary();
 }
@@ -416,6 +566,7 @@ function setSingleScheduleItem(item) {
   singleScheduleTimeInput.value = item.time || '09:00';
   singleScheduleMessageInput.value = item.message || '';
   singleShouldReactInput.checked = item.shouldReact !== false;
+  autoShutdownEnabledInput.checked = item.autoShutdownEnabled === true;
 }
 
 function getSingleScheduleItem() {
@@ -423,7 +574,8 @@ function getSingleScheduleItem() {
     id: 'item_1',
     time: singleScheduleTimeInput.value,
     message: singleScheduleMessageInput.value.trim(),
-    shouldReact: singleShouldReactInput.checked
+    shouldReact: isAutoReactGloballyEnabled && singleShouldReactInput.checked,
+    autoShutdownEnabled: autoShutdownEnabledInput.checked === true
   };
 }
 
@@ -431,7 +583,12 @@ function ensureMultipleScheduleItems() {
   if (currentScheduleItems.length >= 2) return;
   const singleItem = getSingleScheduleItem();
   setScheduleItems(DEFAULT_SCHEDULE_TIMES.map((time, index) => (
-    makeScheduleItem(time, index === 0 ? singleItem.message : '', index === 0 ? singleItem.shouldReact : true)
+    makeScheduleItem(
+      time,
+      index === 0 ? singleItem.message : '',
+      index === 0 ? singleItem.shouldReact : true,
+      index === 0 ? singleItem.autoShutdownEnabled === true : false
+    )
   )));
 }
 
@@ -453,7 +610,9 @@ function updateMultipleScheduleSummary() {
 
     const meta = document.createElement('div');
     meta.className = 'multiple-summary-meta';
-    meta.textContent = `${item.time || '--:--'}  ${item.shouldReact !== false ? '✓ React' : '✗ React'}`;
+    meta.textContent = isAutoReactGloballyEnabled
+      ? `${item.time || '--:--'}  ${item.shouldReact !== false ? '✓ React' : '✗ React'}  ${item.autoShutdownEnabled === true ? 'Shutdown' : 'No shutdown'}`
+      : `${item.time || '--:--'}  ${item.autoShutdownEnabled === true ? 'Shutdown' : 'No shutdown'}`;
 
     const message = document.createElement('div');
     message.className = 'multiple-summary-message';
@@ -492,6 +651,7 @@ function updateMultipleModeButton() {
 
 function openMultipleScheduleModal() {
   ensureMultipleScheduleItems();
+  syncAutoShutdownCheckboxes(autoShutdownEnabledInput);
   multipleScheduleWarning.textContent = '';
   multipleScheduleWarning.className = 'status';
   multipleScheduleModal.classList.remove('hidden');
@@ -521,15 +681,19 @@ function setActiveTab(panelId) {
 function loadSettings() {
   appApi.storage.local.get(['settings'], (result) => {
     const settings = result.settings || {};
-    autoReactEnabledInput.checked = settings.autoReactEnabled !== false;
+    isAutoReactGloballyEnabled = settings.autoReactEnabled !== false;
+    autoReactEnabledInput.checked = isAutoReactGloballyEnabled;
+    applyAutoReactAvailability();
   });
 }
 
 function saveSettings() {
+  isAutoReactGloballyEnabled = autoReactEnabledInput.checked;
+  applyAutoReactAvailability();
   appApi.storage.local.get(['settings'], (result) => {
     const settings = {
       ...(result.settings || {}),
-      autoReactEnabled: autoReactEnabledInput.checked
+      autoReactEnabled: isAutoReactGloballyEnabled
     };
 
     appApi.storage.local.set({ settings }, () => {
@@ -760,7 +924,8 @@ function getFormData(sendNow = false) {
         id: item.id || `item_${index + 1}`,
         time: item.time,
         message: item.message.trim(),
-        shouldReact: item.shouldReact !== false
+        shouldReact: isAutoReactGloballyEnabled && item.shouldReact !== false,
+        autoShutdownEnabled: item.autoShutdownEnabled === true
       }))
     : [scheduleItem];
   const sortedScheduleItems = [...scheduleItems].sort((a, b) => a.time.localeCompare(b.time));
@@ -775,7 +940,9 @@ function getFormData(sendNow = false) {
     nextItem = sortedScheduleItems[0];
   }
   const scheduledAt = sendNow ? Date.now() + 1000 : scheduledAtValue;
-  return { groupChatUrl, scheduleMode, scheduleDate, scheduleItem, scheduleItems, scheduledAt, repeatDaily, sendNow };
+  const autoShutdownEnabled = scheduleItems.some((item) => item.autoShutdownEnabled === true);
+  const autoReactEnabled = scheduleItems.some((item) => item.shouldReact !== false);
+  return { groupChatUrl, scheduleMode, scheduleDate, scheduleItem, scheduleItems, scheduledAt, repeatDaily, sendNow, autoShutdownEnabled, autoReactEnabled };
 }
 
 function validateForm(data) {
@@ -837,6 +1004,9 @@ function createHistoryScheduleItemsBlock(schedule) {
 
   const grid = document.createElement('div');
   grid.className = 'history-item-grid';
+  if (isMultiple) {
+    grid.classList.add('history-item-grid--stacked');
+  }
 
   items.forEach((scheduleItem, index) => {
     const itemCard = document.createElement('div');
@@ -855,6 +1025,10 @@ function createHistoryScheduleItemsBlock(schedule) {
 
     itemHeader.appendChild(tag);
     itemHeader.appendChild(react);
+    const shutdown = document.createElement('span');
+    shutdown.className = scheduleItem.autoShutdownEnabled === true ? 'history-react history-react--on' : 'history-react history-react--off';
+    shutdown.textContent = scheduleItem.autoShutdownEnabled === true ? 'Shutdown' : 'No Shutdown';
+    itemHeader.appendChild(shutdown);
 
     const time = document.createElement('div');
     time.className = 'history-item-time';
@@ -1100,11 +1274,24 @@ function renderSchedules(schedules) {
   }));
 }
 
-function loadSchedules() {
+function loadSchedules(options = {}) {
   appApi.storage.local.get(['schedules'], (result) => {
     cachedSchedules = Array.isArray(result.schedules)
       ? result.schedules.map((schedule) => ({ ...schedule, scheduleItems: normalizeScheduleItems(schedule) }))
       : [];
+    if (options.detectAutoShutdown) {
+      handleAutoShutdownCompletedSchedules(cachedSchedules);
+    } else if (options.markCompletedAsHandled) {
+      cachedSchedules.forEach((schedule) => {
+        if (isMultipleSchedule(schedule)) {
+          normalizeScheduleItems(schedule).forEach((item) => {
+            if (item.status === 'completed') autoShutdownHandledItemIds.add(`${schedule.id}:${item.id}`);
+          });
+          return;
+        }
+        if (schedule.status === 'completed') autoShutdownHandledScheduleIds.add(schedule.id);
+      });
+    }
     renderSchedules(cachedSchedules);
   });
 }
@@ -1144,6 +1331,7 @@ function startEdit(schedule) {
   setSingleScheduleItem(normalizeSingleScheduleItem(schedule));
   setScheduleItems(normalizeScheduleItems(scheduleMode === 'multiple' ? schedule : { ...schedule, scheduleItems: DEFAULT_SCHEDULE_TIMES.map((time) => makeScheduleItem(time, '', true)) }));
   repeatDailyInput.checked = schedule.repeatDaily;
+  syncAutoShutdownCheckboxes({ checked: false });
   cancelEditButton.classList.remove('hidden');
   showStatus('Chỉnh sửa lịch. Nhấn Hẹn giờ gửi để cập nhật.', false);
 }
@@ -1160,6 +1348,7 @@ function resetForm() {
     message: '',
     shouldReact: true
   })));
+  syncAutoShutdownCheckboxes({ checked: false });
   cancelEditButton.classList.add('hidden');
   applyDefaultChatLink();
   clearStatus();
@@ -1184,6 +1373,8 @@ async function saveSchedule(sendNow = false) {
       || data.scheduleItems[0]?.id,
     repeatDaily: data.repeatDaily,
     sendNow: data.sendNow,
+    autoShutdownEnabled: data.autoShutdownEnabled,
+    autoReactEnabled: data.autoReactEnabled,
     status: 'pending',
     lastError: null,
     createdAt: cachedSchedules.find((item) => item.id === editingId)?.createdAt || Date.now()
@@ -1216,6 +1407,19 @@ form.addEventListener('submit', async (event) => {
 
 sendNowButton.addEventListener('click', async () => {
   await saveSchedule(true);
+});
+
+autoShutdownEnabledInput.addEventListener('change', () => {
+  syncAutoShutdownCheckboxes(autoShutdownEnabledInput);
+});
+
+keepMachineOnButton.addEventListener('click', () => {
+  console.log('[AutoShutdown] user chose keep machine on');
+  closeAutoShutdownModal();
+});
+
+shutdownNowButton.addEventListener('click', () => {
+  shutdownFromAutoShutdown('[AutoShutdown] user chose shutdown now');
 });
 
 savedChatSelect.addEventListener('change', () => {
@@ -1286,6 +1490,7 @@ cancelMultipleScheduleButton.addEventListener('click', () => {
 tabButtons.forEach((button) => {
   button.addEventListener('click', () => {
     setActiveTab(button.dataset.tab);
+    loadSettings();
   });
 });
 
@@ -1330,13 +1535,14 @@ document.addEventListener('DOMContentLoaded', () => {
     message: '',
     shouldReact: true
   })));
-  loadSchedules();
+  syncAutoShutdownCheckboxes({ checked: false });
+  loadSchedules({ markCompletedAsHandled: true });
   loadChatLinks();
   loadSettings();
 });
 
 window.addEventListener('scheduler:update', () => {
-  loadSchedules();
+  loadSchedules({ detectAutoShutdown: true });
   loadChatLinks();
   loadSettings();
 });

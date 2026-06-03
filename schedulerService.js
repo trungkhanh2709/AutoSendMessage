@@ -54,7 +54,8 @@ function normalizeSchedule(schedule) {
         id: 'item_1',
         time: schedule.sendTime || formatTimeValue(schedule.scheduledAt || Date.now()),
         message: schedule.message || '',
-        shouldReact: true
+        shouldReact: true,
+        autoShutdownEnabled: schedule.autoShutdownEnabled === true
       }];
 
   const normalizedItems = scheduleItems.map((item, index) => ({
@@ -62,6 +63,8 @@ function normalizeSchedule(schedule) {
     time: item.time || formatTimeValue(schedule.scheduledAt || Date.now()),
     message: item.message || '',
     shouldReact: item.shouldReact !== false,
+    autoShutdownEnabled: item.autoShutdownEnabled === true,
+    autoReactEnabled: item.autoReactEnabled === true,
     status: normalizeItemStatus(item.status),
     executedAt: item.executedAt || null,
     error: item.error || null
@@ -182,6 +185,12 @@ function createSchedulerService({ userDataPath, notifyRenderer }) {
     await restoreTimers();
   }
 
+  async function getAutoReactSettingEnabled() {
+    const storage = await ensureStorage();
+    const settings = storage.settings || {};
+    return settings.autoReactEnabled !== false;
+  }
+
   async function getSchedules() {
     const storage = await ensureStorage();
     return Array.isArray(storage[STORAGE_KEY]) ? storage[STORAGE_KEY].map(normalizeSchedule) : [];
@@ -283,6 +292,7 @@ function createSchedulerService({ userDataPath, notifyRenderer }) {
             ...item,
             status: 'pending',
             executedAt: null,
+            autoReactEnabled: false,
             error: null
           }))
         : schedule.scheduleItems;
@@ -318,6 +328,7 @@ function createSchedulerService({ userDataPath, notifyRenderer }) {
           ...item,
           status: 'pending',
           executedAt: null,
+          autoReactEnabled: false,
           error: null
         }))
       : normalized.scheduleItems;
@@ -349,18 +360,21 @@ function createSchedulerService({ userDataPath, notifyRenderer }) {
     await updateScheduleStatus(schedule.id, { status: 'opened', lastError: null });
 
     try {
-      const storage = await ensureStorage();
-      const settings = storage.settings || {};
       const dueItems = getDueScheduleItems(schedule);
+      const autoReactSettingEnabled = await getAutoReactSettingEnabled();
+      const autoReactEnabled = autoReactSettingEnabled && dueItems.some((item) => item.shouldReact !== false);
       let chatName = schedule.chatName || null;
 
+      await updateScheduleStatus(schedule.id, { autoReactEnabled });
+
       for (const item of dueItems) {
+        const itemAutoReactEnabled = autoReactSettingEnabled && item.shouldReact !== false;
         try {
           const result = await sendMessengerMessage({
             url: schedule.groupChatUrl,
             message: item.message,
             profileDir: chromeProfilePath,
-            autoReactEnabled: settings.autoReactEnabled !== false && item.shouldReact !== false
+            autoReactEnabled: itemAutoReactEnabled
           });
 
           if (!result || result.status !== 'sent') {
@@ -369,6 +383,7 @@ function createSchedulerService({ userDataPath, notifyRenderer }) {
           await updateScheduleItemStatus(schedule.id, item.id, {
             status: 'completed',
             executedAt: new Date().toISOString(),
+            autoReactEnabled: itemAutoReactEnabled,
             error: null
           });
           chatName = result.chatName || chatName;
