@@ -3,16 +3,21 @@ const { execFile } = require('child_process');
 const path = require('path');
 const { createSchedulerService } = require('./schedulerService');
 
+const APP_ICON_PATH = path.join(__dirname, 'icon.ico');
+
 let mainWindow = null;
 let schedulerService = null;
 let tray = null;
 let isQuitting = false;
 
+const hasSingleInstanceLock = app.requestSingleInstanceLock();
+
+if (!hasSingleInstanceLock) {
+  app.quit();
+}
+
 function createTrayIcon() {
-  return nativeImage.createFromDataURL(
-    'data:image/svg+xml;utf8,' +
-    encodeURIComponent('<svg xmlns="http://www.w3.org/2000/svg" width="16" height="16"><rect width="16" height="16" rx="3" fill="#1877f2"/><path d="M3 5h10v6H3z" fill="#fff"/><path d="M3 5l5 3 5-3" fill="none" stroke="#1877f2" stroke-width="1.2"/></svg>')
-  );
+  return nativeImage.createFromPath(APP_ICON_PATH);
 }
 
 function showWindow() {
@@ -21,6 +26,9 @@ function showWindow() {
     return;
   }
 
+  if (mainWindow.isMinimized()) {
+    mainWindow.restore();
+  }
   mainWindow.show();
   mainWindow.focus();
 }
@@ -58,6 +66,7 @@ function createWindow() {
     minWidth: 420,
     minHeight: 560,
     show: false,
+    icon: APP_ICON_PATH,
     webPreferences: {
       preload: path.join(__dirname, 'preload.js'),
       contextIsolation: true,
@@ -103,60 +112,66 @@ function requestSystemShutdown() {
   });
 }
 
-app.whenReady().then(async () => {
-  schedulerService = createSchedulerService({
-    userDataPath: app.getPath('userData'),
-    notifyRenderer: (payload) => {
-      if (mainWindow && !mainWindow.isDestroyed()) {
-        mainWindow.webContents.send('scheduler:update', payload);
+if (hasSingleInstanceLock) {
+  app.whenReady().then(async () => {
+    schedulerService = createSchedulerService({
+      userDataPath: app.getPath('userData'),
+      notifyRenderer: (payload) => {
+        if (mainWindow && !mainWindow.isDestroyed()) {
+          mainWindow.webContents.send('scheduler:update', payload);
+        }
       }
+    });
+
+    await schedulerService.start();
+    createTray();
+    createWindow();
+  });
+
+  app.on('second-instance', () => {
+    showWindow();
+  });
+
+  app.on('window-all-closed', () => {
+    if (isQuitting && process.platform !== 'darwin') {
+      app.quit();
     }
   });
 
-  await schedulerService.start();
-  createTray();
-  createWindow();
-});
+  app.on('activate', () => {
+    if (BrowserWindow.getAllWindows().length === 0) {
+      createWindow();
+    }
+  });
 
-app.on('window-all-closed', () => {
-  if (isQuitting && process.platform !== 'darwin') {
-    app.quit();
-  }
-});
+  app.on('before-quit', () => {
+    isQuitting = true;
+    if (schedulerService) {
+      schedulerService.stop();
+    }
+  });
 
-app.on('activate', () => {
-  if (BrowserWindow.getAllWindows().length === 0) {
-    createWindow();
-  }
-});
+  ipcMain.handle('storage:get', async (_event, keys) => {
+    return schedulerService.getStorage(keys);
+  });
 
-app.on('before-quit', () => {
-  isQuitting = true;
-  if (schedulerService) {
-    schedulerService.stop();
-  }
-});
+  ipcMain.handle('storage:set', async (_event, values) => {
+    await schedulerService.setStorage(values);
+    return { success: true };
+  });
 
-ipcMain.handle('storage:get', async (_event, keys) => {
-  return schedulerService.getStorage(keys);
-});
+  ipcMain.handle('runtime:message', async (_event, message) => {
+    try {
+      return await schedulerService.handleRuntimeMessage(message);
+    } catch (error) {
+      return {
+        success: false,
+        reason: error.message || 'Unknown runtime error'
+      };
+    }
+  });
 
-ipcMain.handle('storage:set', async (_event, values) => {
-  await schedulerService.setStorage(values);
-  return { success: true };
-});
-
-ipcMain.handle('runtime:message', async (_event, message) => {
-  try {
-    return await schedulerService.handleRuntimeMessage(message);
-  } catch (error) {
-    return {
-      success: false,
-      reason: error.message || 'Unknown runtime error'
-    };
-  }
-});
-
-ipcMain.handle('system:shutdown', async () => {
-  return requestSystemShutdown();
-});
+  ipcMain.handle('system:shutdown', async () => {
+    return requestSystemShutdown();
+  });
+}

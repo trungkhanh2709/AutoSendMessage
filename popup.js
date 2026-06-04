@@ -60,7 +60,7 @@ let autoShutdownDelayTimer = null;
 let autoShutdownCountdownTimer = null;
 let autoShutdownSecondsLeft = 30;
 
-const DEFAULT_SCHEDULE_TIMES = ['02:00', '09:00'];
+const DEFAULT_SCHEDULE_TIMES = ['14:00', '21:00'];
 const QUICK_SCHEDULE_TIMES = ['09:00', '14:00', '21:00'];
 const AUTO_REACT_SHUTDOWN_DELAY_MS = 5 * 60 * 1000;
 const AUTO_SHUTDOWN_COUNTDOWN_SECONDS = 30;

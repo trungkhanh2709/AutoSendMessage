@@ -20,10 +20,12 @@
       "popup.html",
       "popup.css",
       "popup.js",
-      "package.json"
+      "package.json",
+      "icon.ico"
     ],
     "win": {
       "target": "nsis",
+      "icon": "icon.ico",
       "signAndEditExecutable": false
     }
   },
