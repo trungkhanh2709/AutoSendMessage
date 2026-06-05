@@ -1,5 +1,6 @@
-const { app, BrowserWindow, Menu, Tray, ipcMain, nativeImage } = require('electron');
+const { app, BrowserWindow, Menu, Tray, ipcMain, nativeImage, desktopCapturer, screen } = require('electron');
 const { execFile } = require('child_process');
+const fs = require('fs/promises');
 const path = require('path');
 
 function loadEnvFiles(extraPaths = []) {
@@ -18,6 +19,7 @@ function loadEnvFiles(extraPaths = []) {
 loadEnvFiles();
 
 const { createSchedulerService } = require('./schedulerService');
+const { CONFIG_KEY: DISCORD_REMOTE_CONFIG_KEY, startDiscordRemoteControl, stopDiscordRemoteControl } = require('./services/discordRemoteControl');
 
 const APP_ICON_PATH = path.join(__dirname, 'icon.ico');
 
@@ -25,6 +27,7 @@ let mainWindow = null;
 let schedulerService = null;
 let tray = null;
 let isQuitting = false;
+let discordRemoteControl = null;
 
 const hasSingleInstanceLock = app.requestSingleInstanceLock();
 
@@ -128,6 +131,82 @@ function requestSystemShutdown() {
   });
 }
 
+function getScheduleStatusGroup(schedule = {}) {
+  const status = String(schedule.status || 'pending').toLowerCase();
+  if (schedule.lastError || status === 'failed' || status === 'partial_failed' || status === 'error') return 'failed';
+  if (status === 'completed' || status === 'sent') return 'completed';
+  return 'pending';
+}
+
+async function getStatus() {
+  const schedules = await schedulerService.getSchedules();
+  const counts = schedules.reduce((result, schedule) => {
+    result[getScheduleStatusGroup(schedule)] += 1;
+    return result;
+  }, { pending: 0, completed: 0, failed: 0 });
+
+  return {
+    ...counts,
+    running: Boolean(schedulerService) && !schedulerService.isPaused(),
+    paused: schedulerService.isPaused()
+  };
+}
+
+async function getHistory() {
+  return schedulerService.getSchedules();
+}
+
+async function pauseScheduler() {
+  return schedulerService.pause();
+}
+
+async function resumeScheduler() {
+  return schedulerService.resume();
+}
+
+async function cancelSchedule(scheduleId) {
+  return schedulerService.cancelSchedule(scheduleId);
+}
+
+async function restartApp() {
+  await schedulerService.getStorage(null);
+  setTimeout(() => {
+    isQuitting = true;
+    app.relaunch();
+    app.exit(0);
+  }, 1000);
+  return { success: true };
+}
+
+async function takeScreenshot() {
+  const primaryDisplay = screen.getPrimaryDisplay();
+  const { width, height } = primaryDisplay.size;
+  const sources = await desktopCapturer.getSources({
+    types: ['screen'],
+    thumbnailSize: { width, height }
+  });
+  const source = sources[0];
+  if (!source || source.thumbnail.isEmpty()) {
+    throw new Error('Unable to capture desktop screenshot');
+  }
+
+  const tempDir = path.join(app.getPath('userData'), 'temp');
+  const screenshotPath = path.join(tempDir, 'screenshot.png');
+  await fs.mkdir(tempDir, { recursive: true });
+  await fs.writeFile(screenshotPath, source.thumbnail.toPNG());
+  return screenshotPath;
+}
+
+async function getRemoteConfig() {
+  const storage = await schedulerService.getStorage({ [DISCORD_REMOTE_CONFIG_KEY]: {} });
+  return storage[DISCORD_REMOTE_CONFIG_KEY] || {};
+}
+
+async function setRemoteConfig(config) {
+  await schedulerService.setStorage({ [DISCORD_REMOTE_CONFIG_KEY]: config || {} });
+  return { success: true };
+}
+
 if (hasSingleInstanceLock) {
   app.whenReady().then(async () => {
     loadEnvFiles([path.join(app.getPath('userData'), '.env')]);
@@ -137,6 +216,9 @@ if (hasSingleInstanceLock) {
       notifyRenderer: (payload) => {
         if (payload?.type === 'auto-shutdown-ready') {
           showWindow();
+        }
+        if (payload?.type === 'storage-changed') {
+          discordRemoteControl?.refreshPanel?.();
         }
         if (mainWindow && !mainWindow.isDestroyed()) {
           const sendUpdate = () => mainWindow?.webContents.send('scheduler:update', payload);
@@ -150,6 +232,17 @@ if (hasSingleInstanceLock) {
     });
 
     await schedulerService.start();
+    discordRemoteControl = startDiscordRemoteControl({
+      getStatus,
+      getHistory,
+      pauseScheduler,
+      resumeScheduler,
+      cancelSchedule,
+      restartApp,
+      takeScreenshot,
+      getRemoteConfig,
+      setRemoteConfig
+    });
     createTray();
     createWindow();
   });
@@ -172,6 +265,14 @@ if (hasSingleInstanceLock) {
 
   app.on('before-quit', () => {
     isQuitting = true;
+    if (discordRemoteControl?.enabled) {
+      discordRemoteControl.markShuttingDown?.();
+      stopDiscordRemoteControl({
+        getStatus,
+        getRemoteConfig,
+        setRemoteConfig
+      });
+    }
     if (schedulerService) {
       schedulerService.stop();
     }

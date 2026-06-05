@@ -152,6 +152,7 @@ function createSchedulerService({ userDataPath, notifyRenderer }) {
   const timers = new Map();
   let storageCache = null;
   let scheduleRunQueue = Promise.resolve();
+  let schedulerPaused = false;
 
   function enqueueScheduleRun(task) {
     const queuedRun = scheduleRunQueue.catch(() => {}).then(task);
@@ -278,6 +279,7 @@ function createSchedulerService({ userDataPath, notifyRenderer }) {
   }
 
   function createTimer(schedule) {
+    if (schedulerPaused) return;
     if (!schedule || !schedule.id || schedule.status === 'completed') return;
     schedule = normalizeSchedule(schedule);
     clearTimer(schedule.id);
@@ -527,6 +529,7 @@ function createSchedulerService({ userDataPath, notifyRenderer }) {
   }
 
   function runSchedule(scheduleId) {
+    if (schedulerPaused) return Promise.resolve({ success: false, reason: 'Scheduler is paused' });
     return enqueueScheduleRun(() => executeSchedule(scheduleId));
   }
 
@@ -548,6 +551,38 @@ function createSchedulerService({ userDataPath, notifyRenderer }) {
     const schedules = await getSchedules();
     await saveSchedules(schedules.filter((schedule) => schedule.id !== scheduleId));
     return { success: true };
+  }
+
+  async function cancelSchedule(scheduleId) {
+    const id = String(scheduleId || '').trim();
+    if (!id) return { success: false, reason: 'Missing schedule id' };
+
+    const schedules = await getSchedules();
+    const schedule = schedules.find((item) => String(item.id) === id);
+    if (!schedule || schedule.status !== 'pending') {
+      return { success: false, reason: 'Schedule not found' };
+    }
+
+    clearTimer(schedule.id);
+    await saveSchedules(schedules.filter((item) => String(item.id) !== id));
+    return { success: true };
+  }
+
+  async function pause() {
+    schedulerPaused = true;
+    timers.forEach((timer) => clearTimeout(timer));
+    timers.clear();
+    return { success: true };
+  }
+
+  async function resume() {
+    schedulerPaused = false;
+    await restoreTimers();
+    return { success: true };
+  }
+
+  function isPaused() {
+    return schedulerPaused;
   }
 
   async function handleRuntimeMessage(message) {
@@ -600,6 +635,11 @@ function createSchedulerService({ userDataPath, notifyRenderer }) {
   return {
     start,
     stop,
+    getSchedules,
+    cancelSchedule,
+    pause,
+    resume,
+    isPaused,
     getStorage,
     setStorage,
     handleRuntimeMessage
