@@ -1,6 +1,22 @@
 const { app, BrowserWindow, Menu, Tray, ipcMain, nativeImage } = require('electron');
 const { execFile } = require('child_process');
 const path = require('path');
+
+function loadEnvFiles(extraPaths = []) {
+  [
+    path.join(process.cwd(), '.env'),
+    path.join(path.dirname(process.execPath), '.env'),
+    path.join(path.dirname(process.execPath), '..', '.env'),
+    process.resourcesPath ? path.join(process.resourcesPath, '.env') : null,
+    path.join(__dirname, '.env'),
+    ...extraPaths
+  ].filter(Boolean).forEach((envPath) => {
+    require('dotenv').config({ path: envPath, quiet: true });
+  });
+}
+
+loadEnvFiles();
+
 const { createSchedulerService } = require('./schedulerService');
 
 const APP_ICON_PATH = path.join(__dirname, 'icon.ico');
@@ -92,7 +108,7 @@ function createWindow() {
 function requestSystemShutdown() {
   return new Promise((resolve) => {
     const commands = {
-      win32: ['shutdown.exe', ['/s', '/t', '0']],
+      win32: ['shutdown.exe', ['/s', '/f', '/t', '0']],
       darwin: ['osascript', ['-e', 'tell application "System Events" to shut down']],
       linux: ['shutdown', ['now']]
     };
@@ -114,11 +130,21 @@ function requestSystemShutdown() {
 
 if (hasSingleInstanceLock) {
   app.whenReady().then(async () => {
+    loadEnvFiles([path.join(app.getPath('userData'), '.env')]);
+
     schedulerService = createSchedulerService({
       userDataPath: app.getPath('userData'),
       notifyRenderer: (payload) => {
+        if (payload?.type === 'auto-shutdown-ready') {
+          showWindow();
+        }
         if (mainWindow && !mainWindow.isDestroyed()) {
-          mainWindow.webContents.send('scheduler:update', payload);
+          const sendUpdate = () => mainWindow?.webContents.send('scheduler:update', payload);
+          if (mainWindow.webContents.isLoading()) {
+            mainWindow.webContents.once('did-finish-load', sendUpdate);
+          } else {
+            sendUpdate();
+          }
         }
       }
     });
@@ -174,4 +200,8 @@ if (hasSingleInstanceLock) {
   ipcMain.handle('system:shutdown', async () => {
     return requestSystemShutdown();
   });
+
+  ipcMain.handle('config:get', async () => ({
+    hasDiscordWebhook: Boolean(process.env.DISCORD_WEBHOOK_URL)
+  }));
 }

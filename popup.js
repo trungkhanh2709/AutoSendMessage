@@ -39,6 +39,7 @@ const addScheduleTimeButton = document.getElementById('addScheduleTime');
 const tabButtons = document.querySelectorAll('.tab-button');
 const tabPanels = document.querySelectorAll('.tab-panel');
 const autoReactEnabledInput = document.getElementById('autoReactEnabled');
+const discordNotificationsEnabledInput = document.getElementById('discordNotificationsEnabled');
 const settingsStatus = document.getElementById('settingsStatus');
 const openProfileButton = document.getElementById('openProfile');
 const autoShutdownModal = document.getElementById('autoShutdownModal');
@@ -54,11 +55,13 @@ let isHistoryCollapsed = true;
 let scheduleMode = 'single';
 let currentScheduleItems = [];
 let isAutoReactGloballyEnabled = true;
+let hasDiscordWebhook = false;
 const autoShutdownHandledScheduleIds = new Set();
 const autoShutdownHandledItemIds = new Set();
 let autoShutdownDelayTimer = null;
 let autoShutdownCountdownTimer = null;
 let autoShutdownSecondsLeft = 30;
+let autoShutdownFinalNoticeSent = false;
 
 const DEFAULT_SCHEDULE_TIMES = ['14:00', '21:00'];
 const QUICK_SCHEDULE_TIMES = ['09:00', '14:00', '21:00'];
@@ -271,6 +274,7 @@ function clearAutoShutdownTimers() {
     clearInterval(autoShutdownCountdownTimer);
     autoShutdownCountdownTimer = null;
   }
+  autoShutdownFinalNoticeSent = false;
 }
 
 function closeAutoShutdownModal() {
@@ -291,6 +295,25 @@ function requestSystemShutdown() {
   return Promise.resolve({ success: false, reason: 'System shutdown API is not available.' });
 }
 
+function notifyShutdownWarning() {
+  appApi.runtime.sendMessage({
+    type: 'NOTIFY_SHUTDOWN_WARNING',
+    payload: {
+      message: 'Schedule completed.',
+      seconds: AUTO_SHUTDOWN_COUNTDOWN_SECONDS
+    }
+  });
+}
+
+function notifyShutdownNow() {
+  appApi.runtime.sendMessage({
+    type: 'NOTIFY_SHUTDOWN_NOW',
+    payload: {
+      message: 'Da tat nguon.'
+    }
+  });
+}
+
 function shutdownFromAutoShutdown(reasonLog) {
   console.log(reasonLog);
   closeAutoShutdownModal();
@@ -305,12 +328,19 @@ function showAutoShutdownConfirmationModal() {
   console.log('[AutoShutdown] showing confirmation modal');
   clearAutoShutdownTimers();
   autoShutdownSecondsLeft = AUTO_SHUTDOWN_COUNTDOWN_SECONDS;
+  autoShutdownFinalNoticeSent = false;
   updateAutoShutdownCountdown();
   autoShutdownModal.classList.remove('hidden');
+  notifyShutdownWarning();
 
   autoShutdownCountdownTimer = setInterval(() => {
     autoShutdownSecondsLeft -= 1;
     updateAutoShutdownCountdown();
+
+    if (autoShutdownSecondsLeft === 1 && !autoShutdownFinalNoticeSent) {
+      autoShutdownFinalNoticeSent = true;
+      notifyShutdownNow();
+    }
 
     if (autoShutdownSecondsLeft <= 0) {
       shutdownFromAutoShutdown('[AutoShutdown] timeout reached, shutting down');
@@ -679,11 +709,19 @@ function setActiveTab(panelId) {
 }
 
 function loadSettings() {
-  appApi.storage.local.get(['settings'], (result) => {
-    const settings = result.settings || {};
-    isAutoReactGloballyEnabled = settings.autoReactEnabled !== false;
-    autoReactEnabledInput.checked = isAutoReactGloballyEnabled;
-    applyAutoReactAvailability();
+  const configPromise = appApi?.config?.get ? appApi.config.get() : Promise.resolve({ hasDiscordWebhook: false });
+  configPromise.then((config) => {
+    hasDiscordWebhook = Boolean(config?.hasDiscordWebhook);
+    appApi.storage.local.get(['settings'], (result) => {
+      const settings = result.settings || {};
+      isAutoReactGloballyEnabled = settings.autoReactEnabled !== false;
+      autoReactEnabledInput.checked = isAutoReactGloballyEnabled;
+      discordNotificationsEnabledInput.checked = settings.discordNotificationsEnabled === undefined
+        ? hasDiscordWebhook
+        : settings.discordNotificationsEnabled === true;
+      discordNotificationsEnabledInput.disabled = false;
+      applyAutoReactAvailability();
+    });
   });
 }
 
@@ -693,11 +731,15 @@ function saveSettings() {
   appApi.storage.local.get(['settings'], (result) => {
     const settings = {
       ...(result.settings || {}),
-      autoReactEnabled: isAutoReactGloballyEnabled
+      autoReactEnabled: isAutoReactGloballyEnabled,
+      discordNotificationsEnabled: discordNotificationsEnabledInput.checked
     };
 
     appApi.storage.local.set({ settings }, () => {
-      showSettingsStatus('Đã lưu cài đặt.', false);
+      const discordWarning = discordNotificationsEnabledInput.checked && !hasDiscordWebhook
+        ? ' Chua tim thay DISCORD_WEBHOOK_URL.'
+        : '';
+      showSettingsStatus(`Đã lưu cài đặt.${discordWarning}`, false);
     });
   });
 }
@@ -1495,6 +1537,7 @@ tabButtons.forEach((button) => {
 });
 
 autoReactEnabledInput.addEventListener('change', saveSettings);
+discordNotificationsEnabledInput.addEventListener('change', saveSettings);
 
 openProfileButton.addEventListener('click', () => {
   showSettingsStatus('Đang mở Chrome profile riêng...', false);
@@ -1541,7 +1584,14 @@ document.addEventListener('DOMContentLoaded', () => {
   loadSettings();
 });
 
-window.addEventListener('scheduler:update', () => {
+window.addEventListener('scheduler:update', (event) => {
+  if (event.detail?.type === 'auto-shutdown-ready') {
+    scheduleAutoShutdownConfirmation(event.detail.target);
+    loadSchedules();
+    loadChatLinks();
+    loadSettings();
+    return;
+  }
   loadSchedules({ detectAutoShutdown: true });
   loadChatLinks();
   loadSettings();

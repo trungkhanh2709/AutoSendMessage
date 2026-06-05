@@ -49,11 +49,16 @@ const chromeCompat = {
     requestShutdown() {
       return ipcRenderer.invoke('system:shutdown');
     }
+  },
+  config: {
+    get() {
+      return ipcRenderer.invoke('config:get');
+    }
   }
 };
 
-ipcRenderer.on('scheduler:update', () => {
-  window.dispatchEvent(new CustomEvent('scheduler:update'));
+ipcRenderer.on('scheduler:update', (_event, payload) => {
+  window.dispatchEvent(new CustomEvent('scheduler:update', { detail: payload }));
 });
 
 contextBridge.exposeInMainWorld('messengerScheduler', chromeCompat);

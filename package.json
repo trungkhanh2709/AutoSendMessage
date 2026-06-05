@@ -6,7 +6,7 @@
   "main": "main.js",
   "scripts": {
     "start": "set ELECTRON_RUN_AS_NODE=& electron .",
-    "build": "electron-builder --win nsis",
+    "build": "node scripts/patch-electron-builder-nsis.js && electron-builder --win nsis",
     "postinstall": "playwright install chromium"
   },
   "build": {
@@ -16,6 +16,7 @@
       "main.js",
       "preload.js",
       "schedulerService.js",
+      "discordNotifier.js",
       "messengerAutomation.js",
       "popup.html",
       "popup.css",
@@ -30,6 +31,7 @@
     }
   },
   "dependencies": {
+    "dotenv": "^17.4.2",
     "playwright": "^1.44.1"
   },
   "devDependencies": {

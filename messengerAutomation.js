@@ -718,6 +718,7 @@ async function sendMessengerMessage({ url, message, profileDir, autoReactEnabled
         const scheduledTime = scheduledSentAt instanceof Date ? scheduledSentAt.getTime() : Number(scheduledSentAt) || Date.now();
         const windowStart = scheduledTime - windowMs;
         let reacted = 0;
+        let failed = 0;
 
         console.log("[AutoReact] backfill started");
         const messages = getMessageNodes();
@@ -738,11 +739,13 @@ async function sendMessengerMessage({ url, message, profileDir, autoReactEnabled
           const didReact = await reactLikeToMessage(node);
           if (didReact) {
             reacted += 1;
+          } else {
+            failed += 1;
           }
         }
 
         console.log("[AutoReact] backfill finished");
-        return { reacted };
+        return { reacted, failed };
       }
 
       function logLiveMessage(meta) {
@@ -829,10 +832,17 @@ async function sendMessengerMessage({ url, message, profileDir, autoReactEnabled
       const scheduledSentAt = Date.now();
 
       await sleep(500);
+      let autoReactResult = null;
       if (shouldAutoReact) {
-        await autoReactLikeAroundSentMessage(text, scheduledSentAt);
+        autoReactResult = await autoReactLikeAroundSentMessage(text, scheduledSentAt);
       }
-      return { status: 'sent', autoReactEnabled: shouldAutoReact };
+      return {
+        status: 'sent',
+        autoReactEnabled: shouldAutoReact,
+        autoReactError: autoReactResult && autoReactResult.failed > 0
+          ? `Auto react failed for ${autoReactResult.failed} message(s).`
+          : null
+      };
   }, { text: message, shouldAutoReact: autoReactEnabled });
 
     const chatName = await readMessengerChatName(page);

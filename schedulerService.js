@@ -1,6 +1,16 @@
 const fs = require('fs/promises');
 const path = require('path');
 const { sendMessengerMessage, openMessengerProfile, closeProfileContext } = require('./messengerAutomation');
+const {
+  hasDiscordWebhook,
+  notifyScheduleStarted,
+  notifyMessageSent,
+  notifyMessageFailed,
+  notifyScheduleCompleted,
+  notifyReactFailed,
+  notifyShutdownWarning,
+  notifyShutdownNow
+} = require('./discordNotifier');
 
 const STORAGE_FILE = 'scheduler-storage.json';
 const STORAGE_KEY = 'schedules';
@@ -38,6 +48,18 @@ function getAggregateScheduleStatus(items) {
   if (items.some((item) => item.status === 'failed')) return 'partial_failed';
   if (items.length && items.every((item) => item.status === 'completed')) return 'completed';
   return 'pending';
+}
+
+function areAllScheduleItemsFinished(items) {
+  return items.length > 0 && items.every((item) => item.status === 'completed' || item.status === 'failed');
+}
+
+function getScheduleSummary(items) {
+  return {
+    total: items.length,
+    completed: items.filter((item) => item.status === 'completed').length,
+    failed: items.filter((item) => item.status === 'failed').length
+  };
 }
 
 function normalizeSchedule(schedule) {
@@ -189,6 +211,18 @@ function createSchedulerService({ userDataPath, notifyRenderer }) {
     const storage = await ensureStorage();
     const settings = storage.settings || {};
     return settings.autoReactEnabled !== false;
+  }
+
+  async function getDiscordNotificationSettingEnabled() {
+    const storage = await ensureStorage();
+    const settings = storage.settings || {};
+    if (settings.discordNotificationsEnabled === undefined) return hasDiscordWebhook();
+    return settings.discordNotificationsEnabled === true && hasDiscordWebhook();
+  }
+
+  async function notifyDiscord(callback) {
+    if (!await getDiscordNotificationSettingEnabled()) return;
+    await callback();
   }
 
   async function getSchedules() {
@@ -365,10 +399,21 @@ function createSchedulerService({ userDataPath, notifyRenderer }) {
       const autoReactEnabled = autoReactSettingEnabled && dueItems.some((item) => item.shouldReact !== false);
       let chatName = schedule.chatName || null;
 
+      await notifyDiscord(() => notifyScheduleStarted({
+        scheduleId: schedule.id,
+        recipientName: schedule.chatName,
+        url: schedule.groupChatUrl,
+        time: dueItems[0]?.time || formatTimeValue(schedule.scheduledAt),
+        scheduleMode: schedule.scheduleMode,
+        totalMessages: schedule.scheduleItems.length,
+        status: 'opened'
+      }));
+
       await updateScheduleStatus(schedule.id, { autoReactEnabled });
 
       for (const item of dueItems) {
         const itemAutoReactEnabled = autoReactSettingEnabled && item.shouldReact !== false;
+        const scheduleIndex = schedule.scheduleItems.findIndex((candidate) => candidate.id === item.id) + 1;
         try {
           const result = await sendMessengerMessage({
             url: schedule.groupChatUrl,
@@ -386,12 +431,48 @@ function createSchedulerService({ userDataPath, notifyRenderer }) {
             autoReactEnabled: itemAutoReactEnabled,
             error: null
           });
+          if (item.autoShutdownEnabled === true) {
+            notifyRenderer({
+              type: 'auto-shutdown-ready',
+              target: {
+                autoShutdownEnabled: true,
+                autoReactEnabled: itemAutoReactEnabled
+              }
+            });
+          }
           chatName = result.chatName || chatName;
+          const notificationPayload = {
+            scheduleId: schedule.id,
+            scheduleIndex,
+            recipientName: chatName || schedule.chatName,
+            url: schedule.groupChatUrl,
+            time: item.time,
+            message: item.message,
+            shouldReact: itemAutoReactEnabled,
+            status: 'completed'
+          };
+          await notifyDiscord(() => notifyMessageSent(notificationPayload));
+          if (result.autoReactError) {
+            await notifyDiscord(() => notifyReactFailed({
+              ...notificationPayload,
+              error: result.autoReactError
+            }));
+          }
         } catch (error) {
           await updateScheduleItemStatus(schedule.id, item.id, {
             status: 'failed',
             error: error.message || 'Unknown failure'
           });
+          await notifyDiscord(() => notifyMessageFailed({
+            scheduleId: schedule.id,
+            scheduleIndex,
+            recipientName: chatName || schedule.chatName,
+            url: schedule.groupChatUrl,
+            time: item.time,
+            message: item.message,
+            shouldReact: itemAutoReactEnabled,
+            error: error.message || String(error)
+          }));
           throw error;
         }
       }
@@ -406,10 +487,20 @@ function createSchedulerService({ userDataPath, notifyRenderer }) {
       const latestSchedule = (await getSchedules()).find((item) => item.id === schedule.id) || schedule;
       const didReschedule = await rescheduleNextRunIfNeeded(latestSchedule);
       if (!didReschedule) {
-        await updateScheduleStatus(schedule.id, {
+        const completedSchedule = await updateScheduleStatus(schedule.id, {
           status: 'completed',
           completedAt: Date.now()
         });
+        const completedItems = completedSchedule?.scheduleItems || [];
+        if (completedSchedule?.scheduleMode === 'multiple' && areAllScheduleItemsFinished(completedItems)) {
+          await notifyDiscord(() => notifyScheduleCompleted({
+            scheduleId: schedule.id,
+            recipientName: chatName || completedSchedule?.chatName || schedule.chatName,
+            url: schedule.groupChatUrl,
+            status: 'completed',
+            ...getScheduleSummary(completedItems)
+          }));
+        }
       }
     } catch (error) {
       const latestSchedule = (await getSchedules()).find((item) => item.id === schedule.id);
@@ -422,7 +513,16 @@ function createSchedulerService({ userDataPath, notifyRenderer }) {
       });
 
       const latestForReschedule = (await getSchedules()).find((item) => item.id === schedule.id) || schedule;
-      await rescheduleNextRunIfNeeded(latestForReschedule);
+      const didReschedule = await rescheduleNextRunIfNeeded(latestForReschedule);
+      if (!didReschedule && latestForReschedule.scheduleMode === 'multiple' && areAllScheduleItemsFinished(latestForReschedule.scheduleItems || [])) {
+        await notifyDiscord(() => notifyScheduleCompleted({
+          scheduleId: schedule.id,
+          recipientName: latestForReschedule.chatName || schedule.chatName,
+          url: schedule.groupChatUrl,
+          status: latestForReschedule.status,
+          ...getScheduleSummary(latestForReschedule.scheduleItems || [])
+        }));
+      }
     }
   }
 
@@ -471,6 +571,16 @@ function createSchedulerService({ userDataPath, notifyRenderer }) {
 
     if (message.type === 'OPEN_PROFILE') {
       return openMessengerProfile({ profileDir: chromeProfilePath });
+    }
+
+    if (message.type === 'NOTIFY_SHUTDOWN_WARNING') {
+      await notifyDiscord(() => notifyShutdownWarning(message.payload || {}));
+      return { success: true };
+    }
+
+    if (message.type === 'NOTIFY_SHUTDOWN_NOW') {
+      await notifyDiscord(() => notifyShutdownNow(message.payload || {}));
+      return { success: true };
     }
 
     return { success: false };
