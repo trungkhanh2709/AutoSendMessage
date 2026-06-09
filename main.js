@@ -39,6 +39,25 @@ function createTrayIcon() {
   return nativeImage.createFromPath(APP_ICON_PATH);
 }
 
+function enableWindowsAutoStart() {
+  if (process.platform !== 'win32') return;
+
+  const loginItemSettings = {
+    openAtLogin: true,
+    path: process.execPath
+  };
+
+  if (!app.isPackaged) {
+    loginItemSettings.args = [app.getAppPath()];
+  }
+
+  try {
+    app.setLoginItemSettings(loginItemSettings);
+  } catch (error) {
+    console.warn('[AutoStart] Unable to enable Windows auto-start:', error.message);
+  }
+}
+
 function showWindow() {
   if (!mainWindow || mainWindow.isDestroyed()) {
     createWindow();
@@ -138,6 +157,16 @@ function getScheduleStatusGroup(schedule = {}) {
   return 'pending';
 }
 
+function createTimestampForTodayOrTomorrow(timeValue) {
+  const [hour, minute] = String(timeValue || '').split(':').map(Number);
+  const date = new Date();
+  date.setHours(hour, minute, 0, 0);
+  if (date.getTime() <= Date.now()) {
+    date.setDate(date.getDate() + 1);
+  }
+  return date.getTime();
+}
+
 async function getStatus() {
   const schedules = await schedulerService.getSchedules();
   const counts = schedules.reduce((result, schedule) => {
@@ -145,10 +174,17 @@ async function getStatus() {
     return result;
   }, { pending: 0, completed: 0, failed: 0 });
 
+  const nearestPending = schedules
+    .filter((schedule) => getScheduleStatusGroup(schedule) === 'pending')
+    .sort((a, b) => (a.scheduledAt || 0) - (b.scheduledAt || 0))[0] || null;
+
   return {
     ...counts,
     running: Boolean(schedulerService) && !schedulerService.isPaused(),
-    paused: schedulerService.isPaused()
+    paused: schedulerService.isPaused(),
+    nearestAutoShutdown: nearestPending
+      ? nearestPending.autoShutdownEnabled === true || (nearestPending.scheduleItems || []).some((item) => item.autoShutdownEnabled === true)
+      : false
   };
 }
 
@@ -166,6 +202,145 @@ async function resumeScheduler() {
 
 async function cancelSchedule(scheduleId) {
   return schedulerService.cancelSchedule(scheduleId);
+}
+
+async function getPendingSchedules() {
+  const schedules = await schedulerService.getSchedules();
+  return schedules.filter((schedule) => getScheduleStatusGroup(schedule) === 'pending');
+}
+
+async function getAvailableTargets() {
+  const storage = await schedulerService.getStorage({ chatLinks: [] });
+  const chatLinks = Array.isArray(storage.chatLinks) ? storage.chatLinks : [];
+  return chatLinks
+    .filter((chatLink) => chatLink && chatLink.url)
+    .map((chatLink, index) => ({
+      id: `target_${index + 1}`,
+      title: chatLink.label || `Target ${index + 1}`,
+      url: chatLink.url
+    }));
+}
+
+async function createScheduleFromDiscord(payload = {}) {
+  const targets = await getAvailableTargets();
+  const target = targets.find((item) => item.id === payload.targetId && item.url === payload.url);
+  if (!target) {
+    throw new Error('Target khong ton tai trong danh sach da luu.');
+  }
+
+  const scheduleMode = payload.scheduleMode === 'multiple' ? 'multiple' : 'single';
+  const scheduleItems = scheduleMode === 'multiple'
+    ? (payload.scheduleItems || []).map((item, index) => ({
+        id: item.id || `item_${index + 1}`,
+        time: item.time,
+        message: item.message,
+        shouldReact: item.shouldReact === true,
+        autoShutdownEnabled: false,
+        status: 'pending'
+      }))
+    : [{
+        id: 'item_1',
+        time: payload.scheduleItem?.time,
+        message: payload.scheduleItem?.message,
+        shouldReact: payload.scheduleItem?.shouldReact === true,
+        autoShutdownEnabled: payload.autoShutdown === true,
+        status: 'pending'
+      }];
+
+  const nextRun = scheduleItems
+    .map((item) => ({ item, scheduledAt: createTimestampForTodayOrTomorrow(item.time) }))
+    .sort((a, b) => a.scheduledAt - b.scheduledAt)[0];
+  const nextItem = nextRun.item;
+  const scheduledAt = nextRun.scheduledAt;
+
+  const schedule = {
+    id: `schedule_${Date.now()}`,
+    source: 'discord',
+    groupChatUrl: target.url,
+    chatName: target.title,
+    scheduledAt,
+    scheduleMode,
+    currentScheduleItemId: nextItem.id,
+    repeatDaily: false,
+    sendNow: false,
+    autoShutdownEnabled: payload.autoShutdown === true,
+    autoReactEnabled: scheduleItems.some((item) => item.shouldReact !== false),
+    status: 'pending',
+    lastError: null,
+    createdAt: Date.now()
+  };
+
+  if (scheduleMode === 'multiple') {
+    schedule.scheduleItems = scheduleItems;
+  } else {
+    schedule.scheduleItem = scheduleItems[0];
+  }
+
+  return schedulerService.handleRuntimeMessage({ type: 'SAVE_SCHEDULE', schedule });
+}
+
+async function updateScheduleFromDiscord(scheduleId, updatedSchedule = {}) {
+  const schedules = await schedulerService.getSchedules();
+  const existing = schedules.find((schedule) => String(schedule.id) === String(scheduleId));
+  if (!existing || getScheduleStatusGroup(existing) !== 'pending') {
+    throw new Error('Chi co the sua schedule dang Pending.');
+  }
+
+  const targets = await getAvailableTargets();
+  if (!targets.some((target) => target.url === updatedSchedule.groupChatUrl)) {
+    throw new Error('Target khong ton tai trong danh sach da luu.');
+  }
+
+  const scheduleMode = updatedSchedule.scheduleMode === 'multiple' ? 'multiple' : 'single';
+  const rawItems = scheduleMode === 'multiple'
+    ? updatedSchedule.scheduleItems || []
+    : [updatedSchedule.scheduleItem].filter(Boolean);
+  if (scheduleMode === 'multiple' && rawItems.length < 2) {
+    throw new Error('Multiple Schedule phai co toi thieu 2 message.');
+  }
+  const scheduleItems = rawItems.map((item, index) => ({
+    id: item.id || `item_${index + 1}`,
+    time: item.time,
+    message: item.message,
+    shouldReact: item.shouldReact !== false,
+    autoShutdownEnabled: scheduleMode === 'single' ? item.autoShutdownEnabled === true : false,
+    status: item.status || 'pending',
+    executedAt: item.executedAt || null,
+    error: item.error || null
+  }));
+  if (scheduleItems.some((item) => !/^([01]\d|2[0-3]):[0-5]\d$/.test(item.time || '') || !String(item.message || '').trim())) {
+    throw new Error('Schedule co gio hoac noi dung khong hop le.');
+  }
+  const editableItems = scheduleItems.filter((item) => item.status === 'pending');
+  if (!editableItems.length) {
+    throw new Error('Schedule khong con item pending de sua.');
+  }
+
+  const nextRun = editableItems
+    .map((item) => ({ item, scheduledAt: createTimestampForTodayOrTomorrow(item.time) }))
+    .sort((a, b) => a.scheduledAt - b.scheduledAt)[0];
+
+  const nextSchedule = {
+    ...existing,
+    ...updatedSchedule,
+    id: existing.id,
+    status: existing.status,
+    scheduledAt: nextRun.scheduledAt,
+    currentScheduleItemId: nextRun.item.id,
+    autoShutdownEnabled: updatedSchedule.autoShutdownEnabled === true,
+    autoReactEnabled: scheduleItems.some((item) => item.shouldReact !== false),
+    lastError: existing.lastError || null
+  };
+
+  if (scheduleMode === 'multiple') {
+    nextSchedule.scheduleItems = scheduleItems;
+    delete nextSchedule.scheduleItem;
+  } else {
+    nextSchedule.scheduleItem = scheduleItems[0];
+    delete nextSchedule.scheduleItems;
+  }
+
+  return schedulerService.handleRuntimeMessage({ type: 'SAVE_SCHEDULE', schedule: nextSchedule });
 }
 
 async function restartApp() {
@@ -210,6 +385,7 @@ async function setRemoteConfig(config) {
 if (hasSingleInstanceLock) {
   app.whenReady().then(async () => {
     loadEnvFiles([path.join(app.getPath('userData'), '.env')]);
+    enableWindowsAutoStart();
 
     schedulerService = createSchedulerService({
       userDataPath: app.getPath('userData'),
@@ -238,6 +414,11 @@ if (hasSingleInstanceLock) {
       pauseScheduler,
       resumeScheduler,
       cancelSchedule,
+      deleteSchedule: cancelSchedule,
+      getPendingSchedules,
+      getAvailableTargets,
+      createScheduleFromDiscord,
+      updateScheduleFromDiscord,
       restartApp,
       takeScreenshot,
       getRemoteConfig,

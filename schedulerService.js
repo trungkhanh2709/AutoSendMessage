@@ -434,13 +434,7 @@ function createSchedulerService({ userDataPath, notifyRenderer }) {
             error: null
           });
           if (item.autoShutdownEnabled === true) {
-            notifyRenderer({
-              type: 'auto-shutdown-ready',
-              target: {
-                autoShutdownEnabled: true,
-                autoReactEnabled: itemAutoReactEnabled
-              }
-            });
+            notifyAutoShutdownReady(itemAutoReactEnabled);
           }
           chatName = result.chatName || chatName;
           const notificationPayload = {
@@ -502,6 +496,9 @@ function createSchedulerService({ userDataPath, notifyRenderer }) {
             status: 'completed',
             ...getScheduleSummary(completedItems)
           }));
+          if (completedSchedule.source === 'discord' && completedSchedule.autoShutdownEnabled === true) {
+            notifyAutoShutdownReady(completedSchedule.autoReactEnabled === true);
+          }
         }
       }
     } catch (error) {
@@ -524,6 +521,9 @@ function createSchedulerService({ userDataPath, notifyRenderer }) {
           status: latestForReschedule.status,
           ...getScheduleSummary(latestForReschedule.scheduleItems || [])
         }));
+        if (latestForReschedule.source === 'discord' && latestForReschedule.autoShutdownEnabled === true) {
+          notifyAutoShutdownReady(latestForReschedule.autoReactEnabled === true);
+        }
       }
     }
   }
@@ -531,6 +531,16 @@ function createSchedulerService({ userDataPath, notifyRenderer }) {
   function runSchedule(scheduleId) {
     if (schedulerPaused) return Promise.resolve({ success: false, reason: 'Scheduler is paused' });
     return enqueueScheduleRun(() => executeSchedule(scheduleId));
+  }
+
+  function notifyAutoShutdownReady(autoReactEnabled) {
+    notifyRenderer({
+      type: 'auto-shutdown-ready',
+      target: {
+        autoShutdownEnabled: true,
+        autoReactEnabled: autoReactEnabled === true
+      }
+    });
   }
 
   async function saveSchedule(schedule) {
