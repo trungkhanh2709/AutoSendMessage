@@ -1619,7 +1619,13 @@ function createCommandHandlers(actions) {
 }
 
 async function safeReplyMessage(message, payload) {
-  return message.reply(typeof payload === 'string' ? truncate(payload) : payload);
+  const nextPayload = typeof payload === 'string' ? truncate(payload) : payload;
+  try {
+    return await message.reply(nextPayload);
+  } catch (error) {
+    console.warn(`[DiscordRemoteControl] Reply failed, falling back to channel.send: ${error.message}`);
+    return message.channel.send(nextPayload);
+  }
 }
 
 async function safeReplyInteraction(interaction, payload) {
@@ -1757,12 +1763,10 @@ function startDiscordRemoteControl(actions) {
       }
 
       if (normalized === '!panel') {
-        const status = await actions.getStatus();
-        panelMessage = await safeReplyMessage(message, {
-          content: createPanelContent(status),
-          components: createPanelRows()
-        });
-        await setRemoteConfig(actions, { channelId: message.channel.id, panelMessageId: panelMessage.id });
+        panelMessage = await upsertPanel(actions, message.channel, { recreate: true });
+        if (!panelMessage) {
+          await safeReplyMessage(message, '❌ Không mở được panel trong channel này.');
+        }
         return;
       }
 
