@@ -18,7 +18,7 @@ function normalizeGetResult(keys, data) {
   return {};
 }
 
-const chromeCompat = {
+const desktopApi = {
   storage: {
     local: {
       get(keys, callback) {
@@ -36,11 +36,11 @@ const chromeCompat = {
   runtime: {
     lastError: null,
     sendMessage(message, callback) {
-      chromeCompat.runtime.lastError = null;
+      desktopApi.runtime.lastError = null;
       ipcRenderer.invoke('runtime:message', message).then((response) => {
         if (callback) callback(response);
       }).catch((error) => {
-        chromeCompat.runtime.lastError = { message: error.message };
+        desktopApi.runtime.lastError = { message: error.message };
         if (callback) callback({ success: false, reason: error.message });
       });
     }
@@ -61,4 +61,4 @@ ipcRenderer.on('scheduler:update', (_event, payload) => {
   window.dispatchEvent(new CustomEvent('scheduler:update', { detail: payload }));
 });
 
-contextBridge.exposeInMainWorld('messengerScheduler', chromeCompat);
+contextBridge.exposeInMainWorld('messengerScheduler', desktopApi);

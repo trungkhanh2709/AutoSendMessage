@@ -33,6 +33,12 @@ function normalizeError(error) {
   return error?.message || String(error || 'Unknown error');
 }
 
+function getChannelLabel(channel) {
+  if (!channel) return 'unknown-channel';
+  if (channel.name) return `#${channel.name} (${channel.id})`;
+  return `DM (${channel.id || 'unknown'})`;
+}
+
 function truncate(text, maxLength = 1900) {
   const value = String(text || '');
   if (value.length <= maxLength) return value;
@@ -1643,8 +1649,8 @@ async function safeEphemeralInteraction(interaction, payload) {
 }
 
 function startDiscordRemoteControl(actions) {
-  const token = process.env.DISCORD_BOT_TOKEN;
-  const allowedUserId = process.env.DISCORD_ALLOWED_USER_ID;
+  const token = String(process.env.DISCORD_BOT_TOKEN || '').trim();
+  const allowedUserId = String(process.env.DISCORD_ALLOWED_USER_ID || '').trim();
 
   if (!token || !allowedUserId) {
     console.log('[DiscordRemoteControl] Disabled: missing DISCORD_BOT_TOKEN or DISCORD_ALLOWED_USER_ID');
@@ -1675,6 +1681,7 @@ function startDiscordRemoteControl(actions) {
   client.once('ready', async () => {
     console.log(`[DiscordRemoteControl] Logged in as ${client.user.tag}`);
     console.log(`[DiscordRemoteControl] Guild count: ${client.guilds.cache.size}`);
+    console.log(`[DiscordRemoteControl] Allowed user id: ${allowedUserId}`);
     await sendDiscordNotification('🟢 Messenger Scheduler Online\n\nDiscord Remote Control Ready');
   });
 
@@ -1689,9 +1696,29 @@ function startDiscordRemoteControl(actions) {
 
   client.on('messageCreate', async (message) => {
     if (!message || message.author?.bot) return;
-    if (message.author.id !== allowedUserId) return;
-
+    const authorId = String(message.author.id || '');
     const content = String(message.content || '').trim();
+
+    if (authorId !== allowedUserId) {
+      if (content.startsWith('!')) {
+        console.warn(`[DiscordRemoteControl] Ignored command from unauthorized user ${authorId} in ${getChannelLabel(message.channel)}`);
+      }
+      return;
+    }
+
+    if (!content) {
+      console.warn([
+        '[DiscordRemoteControl] Received a message from the allowed user, but content is empty.',
+        'Enable the Message Content Intent in the Discord Developer Portal and verify channel permissions.'
+      ].join(' '));
+      await sendDiscordNotification([
+        '⚠️ Discord Remote Control cannot read message content.',
+        '',
+        'Enable Message Content Intent for the bot in Discord Developer Portal, then restart Messenger Scheduler.'
+      ].join('\n')).catch(() => {});
+      return;
+    }
+
     if (content.toLowerCase() === 'cancel' && await cancelAnyWizard(message.author.id, message.channel)) return;
     if (await handleScheduleTextMessage(message)) return;
     if (await handleEditTextMessage(message)) return;
@@ -1700,6 +1727,7 @@ function startDiscordRemoteControl(actions) {
     try {
       const [command, ...args] = content.split(/\s+/);
       const normalized = command.toLowerCase();
+      console.log(`[DiscordRemoteControl] Command ${normalized} from ${authorId} in ${getChannelLabel(message.channel)}`);
 
       if (normalized === '!ping') {
         await safeReplyMessage(message, `🏓 Pong\n\nMessenger Scheduler Online\nTime: ${formatTime()}`);
@@ -1766,7 +1794,9 @@ function startDiscordRemoteControl(actions) {
         panelMessage = await upsertPanel(actions, message.channel, { recreate: true });
         if (!panelMessage) {
           await safeReplyMessage(message, '❌ Không mở được panel trong channel này.');
+          return;
         }
+        await safeReplyMessage(message, `Panel ready: ${panelMessage.url || `#${panelMessage.id}`}`);
         return;
       }
 

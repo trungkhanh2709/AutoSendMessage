@@ -46,7 +46,7 @@ const autoShutdownModal = document.getElementById('autoShutdownModal');
 const autoShutdownCountdown = document.getElementById('autoShutdownCountdown');
 const keepMachineOnButton = document.getElementById('keepMachineOn');
 const shutdownNowButton = document.getElementById('shutdownNow');
-const appApi = window.messengerScheduler || window.chrome;
+const appApi = window.messengerScheduler;
 
 let editingId = null;
 let cachedSchedules = [];
